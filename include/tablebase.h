@@ -2,7 +2,7 @@
 #include "movegen.h"
 #include <string>
 
-// Implements Syzygy tablebase support using Fathom
+// Implements Syzygy tablebase support using Fathom.
 
 namespace Tablebase
 {

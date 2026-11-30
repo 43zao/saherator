@@ -461,7 +461,6 @@ At the root, Fathom's root probe returns a tablebase-approved move and WDL resul
 
 Fathom is included under its MIT license in `third_party/fathom`. The Syzygy files themselves remain a separate user-managed download.
 
-
 ---
 
 ## Evaluation (`eval.h`)
@@ -521,8 +520,8 @@ score = (mg * phase + eg * (MAX_PHASE - phase)) / MAX_PHASE
 
 This allows the engine to smoothly transition between:
 
-* middlegame evaluation (king safety, activity)
-* endgame evaluation (pawn advancement, king activity)
+* middlegame evaluation (king safety, mobility, activity)
+* endgame evaluation (passed pawns, pawn advancement, king activity)
 
 ### Pawn Structure
 
@@ -541,14 +540,21 @@ A pawn is considered isolated if no friendly pawns exist on adjacent files.
 
 Penalty is applied per pawn.
 
+#### Connected pawns
+
+Rewards pawns that support or are supported by other friendly pawns.
+
+Includes bonuses for connected pawn formations and phalanxes.
+
 #### Passed pawns
 
-A pawn is considered passed if no enemy pawns exist in its forward “passed mask”.
+A pawn is considered passed if no enemy pawns exist in its forward passed-pawn mask.
 
-Bonus increases as pawn advances:
+Bonus increases as the pawn advances:
 
 * small early bonus
 * very large bonus near promotion
+* additional consideration for pawn support and a clear promotion path
 
 ### Pawn Masks
 
@@ -560,9 +566,29 @@ The engine precomputes **passed pawn masks** for each square:
 
 This avoids recomputing pawn structure dynamically during evaluation.
 
+### Piece Mobility
+
+Knights, bishops, rooks and queens receive bonuses based on the number of available squares they attack.
+
+* friendly occupied squares are excluded
+* greater mobility generally receives a higher bonus
+
+This rewards active piece placement and control of the board.
+
+### Piece Outposts
+
+Knights and bishops are rewarded for occupying advanced outpost squares.
+
+An outpost must:
+
+* be supported by a friendly pawn
+* be protected against enemy pawn challenges
+
+This rewards stable, advanced minor-piece positions.
+
 ### Rook Activity
 
-Rooks are rewarded for file activity:
+Rooks are rewarded for file and rank activity:
 
 #### Open file
 
@@ -576,7 +602,11 @@ Only enemy pawns present:
 
 * smaller bonus
 
-This encourages rooks to occupy active lines.
+#### Seventh rank
+
+Rooks occupying the seventh rank receive an additional bonus.
+
+This encourages rooks to occupy active lines and penetrate the opponent's position.
 
 ### Bishop Pair
 
@@ -593,64 +623,60 @@ King safety is evaluated using two components:
 
 #### Pawn shield
 
-Counts friendly pawns in front of the king (within a small forward zone).
+Evaluates friendly pawn protection in front of the king.
 
 Result:
 
-* no pawns → heavy penalty
-* 1 pawn → moderate penalty
-* 2+ pawns → reduced or negative penalty
+* no pawns → heavier penalty
+* partial pawn shield → moderate penalty
+* sufficient pawn protection → reduced penalty
 
-#### Enemy proximity pressure
+#### Enemy attack pressure
 
-Enemy pieces close to the king contribute attack pressure:
+Enemy pieces attacking the king zone contribute to king danger.
 
-* distance is measured using Manhattan distance
-* only pieces within radius 3 contribute
-* each piece type has a weight:
+* actual piece attack maps are used
+* stronger attacking pieces contribute more pressure
+* multiple attacking pieces increase the danger
 
-```cpp
-pawn   = 0
-knight = 1
-bishop = 1
-rook   = 2
-queen  = 4
-```
-
-This approximates attacking pressure around the king.
+This provides a more positionally accurate approximation of attacking pressure than simple piece-to-king distance.
 
 ### Evaluation Flow
 
-The evaluation runs in this order:
+The evaluation runs in the following order:
 
 1. Piece loop (material + PSQT + phase)
-2. Pawn structure evaluation
-3. Passed pawn detection
-4. Rook file bonuses
-5. Bishop pair bonus
-6. King safety
-7. Final tapered blend
-8. Side-to-move adjustment
+2. Attack-map construction
+3. Pawn structure evaluation
+4. Passed pawn evaluation
+5. Piece mobility and outpost evaluation
+6. Rook file and rank bonuses
+7. Bishop pair bonus
+8. King safety
+9. Final tapered blend
+10. Side-to-move adjustment and tempo bonus
 
 ### Side to Move Adjustment
 
-Final score is flipped depending on side to move:
+The evaluation is accumulated from White's perspective and converted to the side-to-move perspective at the end.
+
+A tempo bonus is also awarded to the side to move.
 
 ```cpp
-return (board.stm == WHITE)
-    ? score
-    : -score;
+return (board.stm == WHITE ? score : -score) + TEMPO;
 ```
 
-This ensures evaluation is always from the perspective of the side to move.
+This ensures evaluation is always from the perspective of the side to move, where a positive score is favorable.
 
 ### Future Improvements
 
-Planned upgrades include:
+Potential upgrades include:
 
-* mobility bonuses
-* stronger pawn structure evaluation
-* better king safety heuristics / king endgame activity
+* backward pawn evaluation
+* hanging-piece detection
+* more advanced pawn structure evaluation
+* further king safety improvements
+* evaluation parameter tuning (Texel tuning)
 
 ---
 

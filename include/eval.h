@@ -1,35 +1,65 @@
 #pragma once
 #include "board.h"
 
-// Evaluates the given board position.
-// Contains constants for piece and square values.
+// Handcrafted chess position evaluation.
 
 // IMPLEMENTS:
-// PeSTO inspired piece values and square tables
-// Mid / endgame tapered eval
-// King safety evaluation
-// Doubled / isolated pawn penalties
-// Passed pawn bonuses
+// PeSTO-inspired middlegame/endgame material values and PSTs
+// Tapered middlegame/endgame evaluation
+// Doubled and isolated pawn penalties
+// Connected pawn and pawn phalanx bonuses
+// Passed pawn bonuses, including support and clear promotion paths
+// Piece mobility (knights, bishops, rooks and queens)
+// Knight and bishop outposts
+// Rooks on open and semi-open files
+// Rooks on the seventh rank
 // Bishop pair bonus
-// Rooks on open files bonus
+// King safety: pawn shelter and attacks against the king zone
+// Side-to-move tempo bonus
 
-namespace Eval {
+// Evaluation is returned from the side-to-move perspective:
+// positive = favorable for the side to move.
+
+// INITIALIZATION:
+// init_movegen() must be called before init_eval().
+// init_eval() must be called before evaluate().
+
+namespace Eval
+{
     constexpr int MATE_SCORE = 30000;
     constexpr int INF = 32000;
 
     //-----------------------------------------
-    // PeSTO VALUES
+    // MATERIAL VALUES
     //-----------------------------------------
 
+    // Piece order: pawn, knight, bishop, rook, queen, king.
+
     static constexpr int mgValue[6] = {
-        82, 337, 365, 477, 1025, 0};
+        82, 337, 365, 477, 1025, 0
+    };
 
     static constexpr int egValue[6] = {
-        94, 281, 297, 512, 936, 0};
+        94, 281, 297, 512, 936, 0
+    };
+
+    //-----------------------------------------
+    // PIECE-SQUARE TABLES
+    //-----------------------------------------
+
+    // Indexed by piece ID (12) and square (64).
+    // Generated during init_eval().
 
     extern int mgTable[12][64];
     extern int egTable[12][64];
 
+    //-----------------------------------------
+    // PUBLIC FUNCTIONS
+    //-----------------------------------------
+
+    // Initializes passed-pawn masks and piece-square tables.
     void init_eval();
+
+    // Evaluates a position from the side-to-move perspective.
     int evaluate(const Board& board);
 }

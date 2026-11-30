@@ -1,26 +1,9 @@
 #include "eval.h"
-#include "utils.h"
 #include "movegen.h"
+#include "utils.h"
 
 namespace Eval
 {
-    static U64 passedMask[2][64];
-
-    inline int mirror_sq(int sq)
-    {
-        return sq ^ 56;
-    }
-
-    static constexpr int gamePhaseInc[12] = {
-        0, 0,
-        1, 1,
-        1, 1,
-        2, 2,
-        4, 4,
-        0, 0};
-
-    static constexpr int MAX_PHASE = 24;
-
     //-----------------------------------------
     // PeSTO TABLES (VERTICALLY FLIPPED)
     //-----------------------------------------
@@ -178,186 +161,433 @@ namespace Eval
     int egTable[12][64];
 
     //-----------------------------------------
+    // POSITIONAL DATA / ATTACK TABLES
+    //-----------------------------------------
+
+    // Phase increment by piece type: pawn, knight, bishop, rook, queen, king.
+    // Use the type index, not the full piece ID.
+    static constexpr int gamePhaseInc[6] = {0, 1, 1, 2, 4, 0};
+
+    static constexpr int MAX_PHASE = 24;
+
+    static U64 passedMask[2][64];
+
+    inline U64 file_mask(int file)
+    {
+        return FILE_A << file;
+    }
+
+    static constexpr int passedPawnBonusMg[8] = {
+        0, 5, 10, 20, 35, 60, 90, 0
+    };
+
+    static constexpr int passedPawnBonusEg[8] = {
+        0, 10, 20, 40, 60, 90, 140, 0
+    };
+
+    static constexpr int mgMobility[6] = {0, 4, 4, 2, 1, 0};
+    static constexpr int egMobility[6] = {0, 3, 4, 3, 2, 0};
+
+    static constexpr int kingAttackWeight[6] = {1, 2, 2, 3, 5, 0};
+
+    inline int mirror_sq(int sq)
+    {
+        return sq ^ 56;
+    }
+
+    inline U64 square_bb(int sq)
+    {
+        return 1ULL << sq;
+    }
+
+    // reuses the engine's initialized attack tables
+    inline U64 attacks_from(int type, int sq, U64 occupied, Color color)
+    {
+        switch (type)
+        {
+        case 0:
+            return get_pawn_attacks(color, sq);
+        case 1:
+            return get_knight_attacks(sq);
+        case 2:
+            return get_bishop_attacks(sq, occupied);
+        case 3:
+            return get_rook_attacks(sq, occupied);
+        case 4:
+            return get_bishop_attacks(sq, occupied) |
+                   get_rook_attacks(sq, occupied);
+        default:
+            return get_king_attacks(sq);
+        }
+    }
+
+    struct SideInfo
+    {
+        U64 pawnAttacks = 0;
+        U64 attacks[64] = {};
+    };
+
+    inline SideInfo build_side_info(const Board &board, Color color, U64 occupied)
+    {
+        SideInfo info;
+        const int offset = color == WHITE ? 0 : 6;
+
+        // The king's individual attack map is not consumed by any evaluation
+        // term here, so skip it and avoid an unnecessary table lookup.
+        for (int type = 0; type < 5; ++type)
+        {
+            U64 pieces = board.pieces[offset + type];
+            while (pieces)
+            {
+                const int sq = pop_lsb(pieces);
+                const U64 attacks = attacks_from(type, sq, occupied, color);
+                info.attacks[sq] = attacks;
+
+                if (type == 0) info.pawnAttacks |= attacks;
+            }
+        }
+
+        return info;
+    }
+
+    //-----------------------------------------
     // PAWN STRUCTURE
     //-----------------------------------------
 
-    static constexpr int doubledPawnPenaltyMg = 15;
-    static constexpr int doubledPawnPenaltyEg = 10;
-
-    static constexpr int isolatedPawnPenaltyMg = 20;
-    static constexpr int isolatedPawnPenaltyEg = 10;
-
-    static constexpr int passedPawnBonusMg[8] = {
-        0, 5, 10, 20, 35, 60, 90, 0};
-
-    static constexpr int passedPawnBonusEg[8] = {
-        0, 10, 20, 40, 60, 90, 140, 0};
-
-    static constexpr U64 fileMasks[8] = {
-        FILE_A, FILE_B, FILE_C, FILE_D,
-        FILE_E, FILE_F, FILE_G, FILE_H};
-
     inline bool has_neighbor_pawns(U64 pawns, int file)
     {
-        U64 left = (file > 0) ? fileMasks[file - 1] : 0;
-        U64 right = (file < 7) ? fileMasks[file + 1] : 0;
-        return pawns & (left | right);
+        U64 neighbors = 0;
+        if (file > 0) neighbors |= file_mask(file - 1);
+        if (file < 7) neighbors |= file_mask(file + 1);
+        return (pawns & neighbors) != 0;
     }
 
-    inline U64 passed_mask_white(int sq)
+    inline bool is_phalanx_pawn(U64 pawns, int sq)
     {
-        int file = sq & 7;
-        int rank = sq >> 3;
+        const int file = sq & 7;
+        const int rank = sq >> 3;
+        U64 neighbors = 0;
 
-        U64 mask = 0;
+        if (file > 0) neighbors |= square_bb(rank * 8 + file - 1);
+        if (file < 7) neighbors |= square_bb(rank * 8 + file + 1);
 
-        for (int f = file - 1; f <= file + 1; f++)
-        {
-            if (f < 0 || f > 7)
-                continue;
-
-            for (int r = rank + 1; r < 8; r++)
-                mask |= (1ULL << (r * 8 + f));
-        }
-
-        return mask;
+        return (pawns & neighbors) != 0;
     }
 
-    inline U64 passed_mask_black(int sq)
+    inline void evaluate_pawns(const Board &board,
+                               const SideInfo info[2],
+                               U64 occupied,
+                               int &mg,
+                               int &eg)
     {
-        int file = sq & 7;
-        int rank = sq >> 3;
-
-        U64 mask = 0;
-
-        for (int f = file - 1; f <= file + 1; f++)
+        static constexpr int doubledMg = 14;
+        static constexpr int doubledEg = 17;
+        static constexpr int isolatedMg = 13;
+        static constexpr int isolatedEg = 15;
+        for (int color = WHITE; color <= BLACK; ++color)
         {
-            if (f < 0 || f > 7)
-                continue;
+            const int sign = color == WHITE ? 1 : -1;
+            const int offset = color == WHITE ? 0 : 6;
+            const int enemy = color ^ 1;
+            const U64 pawns = board.pieces[offset];
+            const U64 enemyPawns = board.pieces[enemy == WHITE ? W_P : B_P];
 
-            for (int r = 0; r < rank; r++)
-                mask |= (1ULL << (r * 8 + f));
-        }
-
-        return mask;
-    }
-
-    //-----------------------------------------
-    // KING SAFETY
-    //-----------------------------------------
-
-    static constexpr int kingAttackWeight[6] = {
-        0, 1, 1, 2, 4, 0};
-
-    inline int king_safety(const Board &board, bool white)
-    {
-        int ksq = find_king_sq(board, white ? WHITE : BLACK);
-
-        int penalty = 0;
-
-        int kfile = ksq & 7;
-        int krank = ksq >> 3;
-
-        U64 pawns = board.pieces[white ? W_P : B_P];
-
-        int pawnCount = 0;
-        int dir = white ? 1 : -1;
-
-        for (int df = -1; df <= 1; df++)
-        {
-            int f = kfile + df;
-
-            if (f < 0 || f > 7)
-                continue;
-
-            for (int r = 1; r <= 2; r++)
+            for (int file = 0; file < 8; ++file)
             {
-                int sq = (krank + r * dir) * 8 + f;
-
-                if (sq < 0 || sq >= 64)
-                    continue;
-
-                if (pawns & (1ULL << sq))
-                    pawnCount++;
-            }
-        }
-
-        if (pawnCount == 0)
-            penalty += 12;
-        else if (pawnCount == 1)
-            penalty += 6;
-        else if (pawnCount == 2)
-            penalty -= 6;
-        else
-            penalty -= 10;
-
-        U64 enemy = 0;
-
-        for (int p = 0; p < 6; p++)
-            enemy |= board.pieces[white ? (p + 6) : p];
-
-        while (enemy)
-        {
-            int sq = pop_lsb(enemy);
-
-            int dx = (sq & 7) - kfile;
-            int dy = (sq >> 3) - krank;
-
-            int dist = abs(dx) + abs(dy);
-
-            if (dist > 3)
-                continue;
-
-            int pieceType = -1;
-
-            for (int p = 0; p < 6; p++)
-            {
-                if (board.pieces[white ? (p + 6) : p] &
-                    (1ULL << sq))
+                const int count = bit_count(pawns & file_mask(file));
+                if (count > 1)
                 {
-                    pieceType = p;
-                    break;
+                    mg -= sign * (count - 1) * doubledMg;
+                    eg -= sign * (count - 1) * doubledEg;
+                }
+
+                if (count && !has_neighbor_pawns(pawns, file))
+                {
+                    mg -= sign * count * isolatedMg;
+                    eg -= sign * count * isolatedEg;
                 }
             }
 
-            if (pieceType != -1)
-                penalty += kingAttackWeight[pieceType];
+            U64 remaining = pawns;
+            while (remaining)
+            {
+                const int sq = pop_lsb(remaining);
+                const int file = sq & 7;
+                const int rank = sq >> 3;
+                const int relativeRank = color == WHITE ? rank : 7 - rank;
+                const U64 bit = square_bb(sq);
+
+                // Connected pawns: a pawn defended by another friendly pawn.
+                if (info[color].pawnAttacks & bit)
+                {
+                    mg += sign * 6;
+                    eg += sign * 8;
+                }
+
+                // Phalanx: adjacent friendly pawn on the same rank.
+                if (is_phalanx_pawn(pawns, sq))
+                {
+                    mg += sign * 4;
+                    eg += sign * 5;
+                }
+
+                // Passed pawn: no enemy pawn on its file
+                // or either adjacent file in front of it.
+                if (!(enemyPawns & passedMask[color][sq]))
+                {
+                    mg += sign * passedPawnBonusMg[relativeRank];
+                    eg += sign * passedPawnBonusEg[relativeRank];
+
+                    // A supported passer is more difficult to stop.
+                    if (info[color].pawnAttacks & bit)
+                    {
+                        mg += sign * 8;
+                        eg += sign * 12;
+                    }
+
+                    // Reward a clear route to promotion. passedMask already
+                    // contains every forward square on this file, so reuse it
+                    // instead of rebuilding the same ray for every passer.
+                    const U64 frontFile = passedMask[color][sq] & file_mask(file);
+                    if (!(frontFile & occupied))
+                    {
+                        mg += sign * 4;
+                        eg += sign * 8;
+                    }
+
+                }
+            }
+        }
+    }
+
+    //-----------------------------------------
+    // PIECE ACTIVITY / OUTPOSTS
+    //-----------------------------------------
+
+    inline void evaluate_piece_activity(const Board &board,
+                                        const SideInfo info[2],
+                                        int &mg,
+                                        int &eg)
+    {
+        for (int color = WHITE; color <= BLACK; ++color)
+        {
+            const int sign = color == WHITE ? 1 : -1;
+            const int offset = color == WHITE ? 0 : 6;
+            const int enemy = color ^ 1;
+
+            for (int type = 1; type <= 4; ++type)
+            {
+                U64 pieces = board.pieces[offset + type];
+                while (pieces)
+                {
+                    const int sq = pop_lsb(pieces);
+                    const int mobility = bit_count(info[color].attacks[sq] & ~board.occ[color]);
+
+                    mg += sign * mobility * mgMobility[type];
+                    eg += sign * mobility * egMobility[type];
+
+                    // Knight and bishop outposts: advanced, pawn-protected, and
+                    // not challengeable by an enemy pawn.
+                    if (type == 1 || type == 2)
+                    {
+                        const int rank = sq >> 3;
+                        const int relativeRank = color == WHITE ? rank : 7 - rank;
+                        const bool supported = (info[color].pawnAttacks & square_bb(sq)) != 0;
+                        if (relativeRank >= 3 && relativeRank <= 5 && supported &&
+                            !(info[enemy].pawnAttacks & square_bb(sq)))
+                        {
+                            mg += sign * (type == 1 ? 20 : 15);
+                            eg += sign * (type == 1 ? 14 : 11);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    //-----------------------------------------
+    // ROOKS / BISHOP PAIR
+    //-----------------------------------------
+
+    inline void evaluate_rooks_and_bishops(const Board &board, int &mg, int &eg)
+    {
+        static constexpr int rookOpenMg = 22;
+        static constexpr int rookSemiOpenMg = 12;
+        static constexpr int rookOpenEg = 16;
+        static constexpr int rookSemiOpenEg = 9;
+
+        const U64 whitePawns = board.pieces[W_P];
+        const U64 blackPawns = board.pieces[B_P];
+
+        for (int color = WHITE; color <= BLACK; ++color)
+        {
+            const int sign = color == WHITE ? 1 : -1;
+            const U64 ownPawns = color == WHITE ? whitePawns : blackPawns;
+            const U64 enemyPawns = color == WHITE ? blackPawns : whitePawns;
+            const U64 rooks = board.pieces[color == WHITE ? W_R : B_R];
+
+            U64 remaining = rooks;
+            while (remaining)
+            {
+                const int sq = pop_lsb(remaining);
+                const int file = sq & 7;
+                const bool ownPawn = (ownPawns & file_mask(file)) != 0;
+                const bool enemyPawn = (enemyPawns & file_mask(file)) != 0;
+
+                if (!ownPawn && !enemyPawn)
+                {
+                    mg += sign * rookOpenMg;
+                    eg += sign * rookOpenEg;
+                }
+                else if (!ownPawn)
+                {
+                    mg += sign * rookSemiOpenMg;
+                    eg += sign * rookSemiOpenEg;
+                }
+
+                const int rank = sq >> 3;
+                const bool onSeventh = color == WHITE ? rank == 6 : rank == 1;
+                if (onSeventh)
+                {
+                    mg += sign * 18;
+                    eg += sign * 28;
+                }
+            }
+
+            const U64 bishops = board.pieces[color == WHITE ? W_B : B_B];
+            if (bit_count(bishops) >= 2)
+            {
+                mg += sign * 26;
+                eg += sign * 38;
+            }
+        }
+    }
+
+    //-----------------------------------------
+    // KING SHELTER AND KING DANGER
+    //-----------------------------------------
+
+    inline U64 king_zone(int kingSq, Color color)
+    {
+        U64 zone = get_king_attacks(kingSq);
+        const int file = kingSq & 7;
+        const int rank = kingSq >> 3;
+        const int dir = color == WHITE ? 1 : -1;
+
+        // Extend the zone two ranks forward from the king, around its file.
+        const int forwardRank = rank + 2 * dir;
+        if (forwardRank >= 0 && forwardRank < 8)
+        {
+            for (int df = -1; df <= 1; ++df)
+            {
+                const int f = file + df;
+                if (f >= 0 && f < 8) zone |= square_bb(forwardRank * 8 + f);
+            }
         }
 
-        return penalty;
+        return zone;
+    }
+
+    inline int king_safety_score(const Board &board,
+                                 const SideInfo info[2],
+                                 Color color)
+    {
+        const Color enemy = opposite(color);
+        const int kingSq = find_king_sq(board, color);
+        const int file = kingSq & 7;
+        const int rank = kingSq >> 3;
+        const int dir = color == WHITE ? 1 : -1;
+        const U64 ownPawns = board.pieces[color == WHITE ? W_P : B_P];
+
+        int shelter = 0;
+        const bool enemyHasQueen = board.pieces[enemy == WHITE ? W_Q : B_Q] != 0;
+
+        // Shelter matters most while queens remain on the board.
+        if (enemyHasQueen)
+        {
+            for (int df = -1; df <= 1; ++df)
+            {
+                const int f = file + df;
+                if (f < 0 || f > 7) continue;
+
+                const int r1 = rank + dir;
+                const int r2 = rank + 2 * dir;
+
+                if (r1 >= 0 && r1 < 8 && (ownPawns & square_bb(r1 * 8 + f))) shelter += 8;
+                else if (r1 >= 0 && r1 < 8) shelter -= 3;
+
+                if (r2 >= 0 && r2 < 8 && (ownPawns & square_bb(r2 * 8 + f))) shelter += 4;
+            }
+        }
+
+        const U64 zone = king_zone(kingSq, color);
+        const int enemyOffset = enemy == WHITE ? 0 : 6;
+        int attackers = 0;
+        int attackUnits = 0;
+
+        for (int type = 0; type <= 4; ++type)
+        {
+            U64 pieces = board.pieces[enemyOffset + type];
+            while (pieces)
+            {
+                const int sq = pop_lsb(pieces);
+                const int hits = bit_count(info[enemy].attacks[sq] & zone);
+
+                if (hits)
+                {
+                    ++attackers;
+                    attackUnits += kingAttackWeight[type] + (hits > 1 ? hits - 1 : 0);
+                }
+            }
+        }
+
+        int danger = 0;
+        if (attackers >= 2)
+        {
+            danger = (attackUnits * attackUnits) / 4 + attackers * 3;
+            if (!enemyHasQueen) danger /= 2;
+            if (danger > 120) danger = 120;
+        }
+
+        return shelter - danger;
     }
 
     //-----------------------------------------
     // INIT
     //-----------------------------------------
 
+    // init_movegen() must have run before evaluate(), because attack generation
+    // below deliberately reuses the engine's precomputed movegen tables.
     void init_eval()
     {
-        for (int sq = 0; sq < 64; sq++)
+        for (int sq = 0; sq < 64; ++sq)
         {
-            passedMask[WHITE][sq] = passed_mask_white(sq);
-            passedMask[BLACK][sq] = passed_mask_black(sq);
+            const int file = sq & 7;
+            const int rank = sq >> 3;
+
+            passedMask[WHITE][sq] = 0;
+            passedMask[BLACK][sq] = 0;
+
+            for (int df = -1; df <= 1; ++df)
+            {
+                const int f = file + df;
+                if (f < 0 || f > 7) continue;
+
+                for (int r = rank + 1; r < 8; ++r) passedMask[WHITE][sq] |= square_bb(r * 8 + f);
+                for (int r = rank - 1; r >= 0; --r) passedMask[BLACK][sq] |= square_bb(r * 8 + f);
+            }
         }
 
-        for (int piece = 0; piece < 6; piece++)
+        // PeSTO arrays are vertically flipped for a1=0 indexing.
+        // White uses sq; Black uses sq^56.
+        for (int type = 0; type < 6; ++type)
         {
-            for (int sq = 0; sq < 64; sq++)
+            for (int sq = 0; sq < 64; ++sq)
             {
-                mgTable[2 * piece][sq] =
-                    mgValue[piece] +
-                    mgPestoTable[piece][sq];
-
-                egTable[2 * piece][sq] =
-                    egValue[piece] +
-                    egPestoTable[piece][sq];
-
-                mgTable[2 * piece + 1][sq] =
-                    mgValue[piece] +
-                    mgPestoTable[piece][mirror_sq(sq)];
-
-                egTable[2 * piece + 1][sq] =
-                    egValue[piece] +
-                    egPestoTable[piece][mirror_sq(sq)];
+                mgTable[2 * type][sq] = mgValue[type] + mgPestoTable[type][sq];
+                egTable[2 * type][sq] = egValue[type] + egPestoTable[type][sq];
+                mgTable[2 * type + 1][sq] = mgValue[type] + mgPestoTable[type][mirror_sq(sq)];
+                egTable[2 * type + 1][sq] = egValue[type] + egPestoTable[type][mirror_sq(sq)];
             }
         }
     }
@@ -372,216 +602,46 @@ namespace Eval
         int eg = 0;
         int phase = 0;
 
-        for (int piece = W_P; piece <= B_K; piece++)
+        const U64 occupied = board.occ[BOTH];
+
+        // Material + piece-square tables + tapered game phase
+        for (int piece = W_P; piece <= B_K; ++piece)
         {
-            U64 bb = board.pieces[piece];
+            U64 pieces = board.pieces[piece];
+            const int type = piece < 6 ? piece : piece - 6;
+            const bool white = piece < 6;
+            const int tableIndex = 2 * type + (white ? 0 : 1);
 
-            while (bb)
+            while (pieces)
             {
-                int sq = pop_lsb(bb);
-
-                int type = piece % 6;
-                bool white = piece < 6;
-
-                int tableIndex = 2 * type + (white ? 0 : 1);
-
-                int mgScore = mgTable[tableIndex][sq];
-                int egScore = egTable[tableIndex][sq];
-
-                if (white)
-                {
-                    mg += mgScore;
-                    eg += egScore;
-                }
-                else
-                {
-                    mg -= mgScore;
-                    eg -= egScore;
-                }
-
-                phase += gamePhaseInc[piece];
+                const int sq = pop_lsb(pieces);
+                const int sign = white ? 1 : -1;
+                mg += sign * mgTable[tableIndex][sq];
+                eg += sign * egTable[tableIndex][sq];
+                phase += gamePhaseInc[type];
             }
         }
 
-        if (phase > MAX_PHASE)
-            phase = MAX_PHASE;
+        if (phase > MAX_PHASE) phase = MAX_PHASE;
 
-        //---------------------------------
-        // PAWNS
-        //---------------------------------
+        const SideInfo info[2] = {
+            build_side_info(board, WHITE, occupied),
+            build_side_info(board, BLACK, occupied)
+        };
 
-        U64 wp = board.pieces[W_P];
-        U64 bp = board.pieces[B_P];
+        evaluate_pawns(board, info, occupied, mg, eg);
+        evaluate_piece_activity(board, info, mg, eg);
+        evaluate_rooks_and_bishops(board, mg, eg);
 
-        for (int file = 0; file < 8; file++)
-        {
-            U64 wf = wp & fileMasks[file];
-            int wc = bit_count(wf);
+        // King safety is a middlegame feature. The score combines pawn shelter
+        // with actual enemy attacks into the king zone, rather than Manhattan
+        // distance to arbitrary enemy pieces.
+        mg += king_safety_score(board, info, WHITE);
+        mg -= king_safety_score(board, info, BLACK);
 
-            if (wc > 1)
-            {
-                mg -= (wc - 1) * doubledPawnPenaltyMg;
-                eg -= (wc - 1) * doubledPawnPenaltyEg;
-            }
-
-            if (wf && !has_neighbor_pawns(wp, file))
-            {
-                mg -= wc * isolatedPawnPenaltyMg;
-                eg -= wc * isolatedPawnPenaltyEg;
-            }
-        }
-
-        for (int file = 0; file < 8; file++)
-        {
-            U64 bf = bp & fileMasks[file];
-            int bc = bit_count(bf);
-
-            if (bc > 1)
-            {
-                mg += (bc - 1) * doubledPawnPenaltyMg;
-                eg += (bc - 1) * doubledPawnPenaltyEg;
-            }
-
-            if (bf && !has_neighbor_pawns(bp, file))
-            {
-                mg += bc * isolatedPawnPenaltyMg;
-                eg += bc * isolatedPawnPenaltyEg;
-            }
-        }
-
-        //---------------------------------
-        // PASSED PAWNS
-        //---------------------------------
-
-        U64 whitePawns = wp;
-
-        while (whitePawns)
-        {
-            int sq = pop_lsb(whitePawns);
-
-            if (!(bp & passedMask[WHITE][sq]))
-            {
-                int rank = sq >> 3;
-
-                mg += passedPawnBonusMg[rank];
-                eg += passedPawnBonusEg[rank];
-            }
-        }
-
-        U64 blackPawns = bp;
-
-        while (blackPawns)
-        {
-            int sq = pop_lsb(blackPawns);
-
-            if (!(wp & passedMask[BLACK][sq]))
-            {
-                int rank = 7 - (sq >> 3);
-
-                mg -= passedPawnBonusMg[rank];
-                eg -= passedPawnBonusEg[rank];
-            }
-        }
-
-        //---------------------------------
-        // ROOK OPEN FILES
-        //---------------------------------
-
-        static constexpr int rookOpenFileMg     = 20;
-        static constexpr int rookSemiOpenFileMg = 10;
-
-        static constexpr int rookOpenFileEg     = 10;
-        static constexpr int rookSemiOpenFileEg = 5;
-
-        U64 whiteRooks = board.pieces[W_R];
-
-        while (whiteRooks)
-        {
-            int sq = pop_lsb(whiteRooks);
-
-            int file = sq & 7;
-
-            bool ownPawn =
-                wp & fileMasks[file];
-
-            bool enemyPawn =
-                bp & fileMasks[file];
-
-            // fully open
-            if (!ownPawn && !enemyPawn)
-            {
-                mg += rookOpenFileMg;
-                eg += rookOpenFileEg;
-            }
-
-            // semi-open
-            else if (!ownPawn)
-            {
-                mg += rookSemiOpenFileMg;
-                eg += rookSemiOpenFileEg;
-            }
-        }
-
-        U64 blackRooks = board.pieces[B_R];
-
-        while (blackRooks)
-        {
-            int sq = pop_lsb(blackRooks);
-
-            int file = sq & 7;
-
-            bool ownPawn =
-                bp & fileMasks[file];
-
-            bool enemyPawn =
-                wp & fileMasks[file];
-
-            if (!ownPawn && !enemyPawn)
-            {
-                mg -= rookOpenFileMg;
-                eg -= rookOpenFileEg;
-            }
-            else if (!ownPawn)
-            {
-                mg -= rookSemiOpenFileMg;
-                eg -= rookSemiOpenFileEg;
-            }
-        }
-
-        //---------------------------------
-        // BISHOP PAIR
-        //---------------------------------
-
-        if (bit_count(board.pieces[W_B]) >= 2)
-        {
-            mg += 24;
-            eg += 34;
-        }
-
-        if (bit_count(board.pieces[B_B]) >= 2)
-        {
-            mg -= 24;
-            eg -= 34;
-        }
-
-        //---------------------------------
-        // KING SAFETY
-        //---------------------------------
-
-        mg -= king_safety(board, true);
-        mg += king_safety(board, false);
-
-        //---------------------------------
-        // FINAL TAPERED SCORE
-        //---------------------------------
-
-        int score =
-            (mg * phase +
-             eg * (MAX_PHASE - phase)) /
-            MAX_PHASE;
-
-        return (board.stm == WHITE)
-                   ? score
-                   : -score;
+        // A small tempo bonus is useful in a side-to-move negamax evaluator.
+        const int score = (mg * phase + eg * (MAX_PHASE - phase)) / MAX_PHASE;
+        constexpr int TEMPO = 8;
+        return (board.stm == WHITE ? score : -score) + TEMPO;
     }
 }

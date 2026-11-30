@@ -5,7 +5,7 @@
 #include <chrono>
 #include <iostream>
 
-// Standard perft tests for move generation correctness
+// Standard perft tests for move generation correctness.
 
 struct PerftStats
 {

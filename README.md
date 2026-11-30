@@ -32,6 +32,7 @@ Challenge it at: https://lichess.org/@/saherator
   - piece square tables
   - king safety
   - pawn structure
+  - piece mobility and outposts
   - tapered evaluation (mid / endgame)
 - Iterative deepening
 - Time management
