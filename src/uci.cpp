@@ -342,6 +342,10 @@ namespace UCI
             {
                 iss >> tc.binc;
             }
+            else if (token == "movestogo")
+            {
+                iss >> tc.movestogo;
+            }
             else if (token == "infinite")
             {
                 tc.movetime = -1;
@@ -470,10 +474,10 @@ namespace UCI
 
             else if (command == "ponderhit")
             {
-                Search::set_pondering(false);
-                // search thread already running
-                // it will automatically switch to timed mode
+                // Install the time budget before allowing the search thread
+                // to leave pondering mode.
                 Search::recompute_time(board);
+                Search::set_pondering(false);
             }
 
             //--------------------------------------------------

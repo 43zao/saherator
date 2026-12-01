@@ -1,8 +1,8 @@
 #pragma once
+
 #include "board.h"
 
-// Manages time usage for the engine depending on time control / UCI command.
-// Defines constants which control where most of the time is spent.
+// Allocates thinking time from the current position and UCI time control.
 
 namespace TimeMan
 {
@@ -15,31 +15,28 @@ namespace TimeMan
         int binc = 0;
 
         int movetime = -1;
+        int movestogo = 0;
     };
 
-    // opening
-    constexpr double OPENING_DIVISOR = 30.0;
-
-    // middlegame: spend most time
-    constexpr double MIDDLEGAME_DIVISOR = 25.0;
-
-    // endgame: presummably less pieces so needs less time
-    constexpr double ENDGAME_DIVISOR = 35.0;
-
-    // how much of increment to use
+    // Fraction of the increment that may be added to the normal allocation.
     constexpr double INCREMENT_FACTOR = 0.75;
 
-    // emergency reserves - activate at threshold
+    // Keep a small reserve for UCI overhead and clock safety.
+    constexpr int MIN_TIME_RESERVE = 100;
+    constexpr int MAX_TIME_RESERVE = 2000;
 
-    constexpr int MEDIUM_RESERVE_THRESHOLD = 60000;     // 60 sec
-    constexpr int LOW_RESERVE_THRESHOLD = 10000;        // 10 sec
-
-    constexpr int LARGE_TIME_RESERVE = 10000;   // 10 sec
-    constexpr int MEDIUM_TIME_RESERVE = 3000;   // 3 sec
-    constexpr int LOW_TIME_RESERVE = 1000;      // 1 secs
-
-    // never think less than this
-    constexpr int MIN_THINK_TIME = 25;
+    // Avoid allocations below this when there is enough clock to afford it.
+    constexpr int MIN_THINK_TIME = 20;
 
     int allocate_time(const Board &board, const TimeControl &tc);
+
+    // Apply a small, clock-safe bonus when the root position has unusually
+    // many candidate or forcing moves. legalMoves and forcingMoves are
+    // collected once at the root, outside the search hot path.
+    int adjust_time_for_complexity(
+        const Board &board,
+        const TimeControl &tc,
+        int allocatedMs,
+        int legalMoves,
+        int forcingMoves);
 }

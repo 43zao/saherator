@@ -84,9 +84,6 @@ For the file format, runtime configuration, and supported UCI options, see [Open
 - Aspiration window tuning
 - History heuristic decay
 - Transposition table upgrades
-- Mobility evaluation
-- King safety eval improvements
-- Pawn structure eval improvements
 
 ## Documentation
 

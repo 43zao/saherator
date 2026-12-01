@@ -7,6 +7,7 @@
 #include <cstring>
 #include <array>
 #include <algorithm>
+#include <cstdint>
 
 namespace Search
 {
@@ -21,8 +22,10 @@ namespace Search
 
     static U64 nodes = 0;
 
-    static std::chrono::steady_clock::time_point searchStart;
+    static std::atomic<std::int64_t> searchStartNs = 0;
+    static std::atomic<std::int64_t> iterationStartNs = 0;
     static std::atomic<int> allocatedTimeMs = 0;
+    static std::atomic<int> softTimeMs = 0;
     static std::atomic<bool> stopSearch = false;
     static std::atomic<bool> pondering = false;
     static TimeMan::TimeControl currentTC;
@@ -41,19 +44,96 @@ namespace Search
     // TIME + MODE CONTROL
     //--------------------------------------------------
 
+    static inline std::int64_t current_time_ns()
+    {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()
+        ).count();
+    }
+
     void set_search_time(int ms)
     {
-        allocatedTimeMs = ms;
+        allocatedTimeMs.store(ms, std::memory_order_relaxed);
+
+        const int softPercentage = currentTC.movetime > 0 ? 95 : 82;
+        const int softLimit = ms > 0
+            ? std::max(1, static_cast<int>(
+                static_cast<std::int64_t>(ms) * softPercentage / 100))
+            : ms;
+
+        softTimeMs.store(softLimit, std::memory_order_relaxed);
+    }
+
+    // Adjust the soft deadline from actual search instability. The hard
+    // deadline is never extended by this function.
+    static void update_soft_time(int instability, int stableIterations)
+    {
+        const int hardLimit = allocatedTimeMs.load(std::memory_order_relaxed);
+
+        if (hardLimit <= 0) return;
+
+        // A fixed movetime is an explicit budget, so use nearly all of it.
+        // Adaptive instability cutoffs apply to clock-based controls only.
+        if (currentTC.movetime > 0)
+        {
+            const int fixedSoftLimit = std::max(
+                1,
+                static_cast<int>(
+                    static_cast<std::int64_t>(hardLimit) * 95 / 100));
+            softTimeMs.store(fixedSoftLimit, std::memory_order_relaxed);
+            return;
+        }
+
+        int softPercentage = 84;
+
+        if (instability >= 5) softPercentage = 96;
+        else if (instability >= 3) softPercentage = 93;
+        else if (instability >= 1) softPercentage = 89;
+        else if (stableIterations >= 3) softPercentage = 82;
+
+        const int softLimit = std::max(
+            1,
+            static_cast<int>(
+                static_cast<std::int64_t>(hardLimit) *
+                softPercentage / 100));
+
+        softTimeMs.store(softLimit, std::memory_order_relaxed);
+    }
+
+    // Root-only complexity adjustment. This runs once per search (and on
+    // ponderhit), never inside the recursive search hot path.
+    static int allocate_position_time(const Board &board)
+    {
+        const int baseTime = TimeMan::allocate_time(board, currentTC);
+
+        if (baseTime <= 0 || currentTC.movetime > 0) return baseTime;
+
+        MoveList rootMoves;
+        generate_legal_fast(board, rootMoves);
+
+        int forcingMoves = 0;
+        for (int i = 0; i < rootMoves.count; ++i)
+        {
+            const int flags = move_flags(rootMoves.moves[i]);
+            if (flags & (MF_CAPTURE | MF_PROMO)) ++forcingMoves;
+        }
+
+        return TimeMan::adjust_time_for_complexity(
+            board,
+            currentTC,
+            baseTime,
+            rootMoves.count,
+            forcingMoves);
     }
 
     void set_pondering(bool enabled)
     {
-        pondering = enabled;
+        pondering.store(enabled, std::memory_order_release);
     }
 
     bool is_pondering()
     {
-        return pondering.load();
+        return pondering.load(std::memory_order_acquire);
     }
 
     void set_time_control(const TimeMan::TimeControl &tc)
@@ -68,20 +148,26 @@ namespace Search
 
     void stop()
     {
-        stopSearch = true;
+        stopSearch.store(true, std::memory_order_relaxed);
     }
 
     void reset_search_clock()
     {
-        searchStart = std::chrono::steady_clock::now();
         nodes = 0;
+
+        const std::int64_t now = current_time_ns();
+        searchStartNs.store(now, std::memory_order_relaxed);
+        iterationStartNs.store(now, std::memory_order_relaxed);
     }
 
     void recompute_time(const Board &board)
     {
-        int thinkTime = TimeMan::allocate_time(board, currentTC);
+        const int thinkTime = allocate_position_time(board);
         set_search_time(thinkTime);
-        reset_search_clock();
+
+        const std::int64_t now = current_time_ns();
+        searchStartNs.store(now, std::memory_order_relaxed);
+        iterationStartNs.store(now, std::memory_order_relaxed);
     }
 
     //--------------------------------------------------
@@ -90,18 +176,64 @@ namespace Search
 
     static inline void check_time()
     {
-        if (stopSearch) return;
+        if (stopSearch.load(std::memory_order_relaxed)) return;
+        if (pondering.load(std::memory_order_acquire)) return;
 
-        if (pondering.load()) return;
+        const int timeLimit = allocatedTimeMs.load(std::memory_order_relaxed);
+        if (timeLimit <= 0) return;
 
-        if (allocatedTimeMs <= 0) return;
+        const std::int64_t start =
+            searchStartNs.load(std::memory_order_relaxed);
+        const std::int64_t elapsed = current_time_ns() - start;
 
-        auto elapsed =
-            std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - searchStart)
-                .count();
+        if (elapsed >= static_cast<std::int64_t>(timeLimit) * 1000000)
+            stopSearch.store(true, std::memory_order_relaxed);
+    }
 
-        if (elapsed >= allocatedTimeMs) stopSearch = true;
+    //--------------------------------------------------
+    // ITERATIVE DEEPENING TIME PREDICTION
+    //--------------------------------------------------
+
+    static bool should_stop_before_next_iteration(
+        std::int64_t lastIterationNs,
+        double predictedGrowthFactor)
+    {
+        check_time();
+
+        if (stopSearch.load(std::memory_order_relaxed)) return true;
+
+        if (pondering.load(std::memory_order_acquire)) return false;
+
+        const int hardLimitMs =
+            allocatedTimeMs.load(std::memory_order_relaxed);
+        const int softLimitMs =
+            softTimeMs.load(std::memory_order_relaxed);
+
+        // Unlimited search (infinite or depth-limited).
+        if (hardLimitMs <= 0) return false;
+
+        const std::int64_t elapsedNs = current_time_ns() - searchStartNs.load(std::memory_order_relaxed);
+
+        const std::int64_t hardLimitNs = static_cast<std::int64_t>(hardLimitMs) * 1000000;
+        const std::int64_t softLimitNs = static_cast<std::int64_t>(softLimitMs) * 1000000;
+
+        // Soft cutoff: do not start another iteration.
+        if (elapsedNs >= softLimitNs) return true;
+
+        if (lastIterationNs <= 0) return false;
+
+        // Growth is an EMA of observed iteration ratios, maintained by the
+        // caller. Use a conservative margin because an incomplete iteration
+        // cannot provide a valid move to the GUI.
+        const double growthFactor = std::clamp(predictedGrowthFactor, 1.20, 3.50);
+
+        const std::int64_t predictedNextNs = static_cast<std::int64_t>(lastIterationNs * growthFactor);
+
+        const std::int64_t safetyMarginNs = std::max<std::int64_t>(15000000LL, predictedNextNs / 8);
+
+        const std::int64_t remainingNs = hardLimitNs - elapsedNs;
+
+        return predictedNextNs + safetyMarginNs >= remainingNs;
     }
 
     //--------------------------------------------------
@@ -276,6 +408,8 @@ namespace Search
             int score = -quiescence(board, -beta, -alpha);
 
             board.unmake_move();
+
+            if (stopSearch.load(std::memory_order_relaxed)) return 0;
 
             if (score > alpha)
             {
@@ -478,6 +612,12 @@ namespace Search
                     depth - 1 + extension,
                     -beta,
                     -alpha);
+
+                if (stopSearch.load(std::memory_order_relaxed))
+                {
+                    board.unmake_move();
+                    return 0;
+                }
             }
             else
             {
@@ -487,6 +627,12 @@ namespace Search
                     depth - 1 + extension - reduction,
                     -alpha - 1,
                     -alpha);
+
+                if (stopSearch.load(std::memory_order_relaxed))
+                {
+                    board.unmake_move();
+                    return 0;
+                }
 
                 // if reduced search improves alpha,
                 // re-search at normal depth
@@ -498,6 +644,12 @@ namespace Search
                         -alpha - 1,
                         -alpha);
 
+                    if (stopSearch.load(std::memory_order_relaxed))
+                    {
+                        board.unmake_move();
+                        return 0;
+                    }
+
                     // if still improving alpha,
                     // do full-window search
                     if (score > alpha && score < beta)
@@ -507,6 +659,12 @@ namespace Search
                             depth - 1 + extension,
                             -beta,
                             -alpha);
+
+                        if (stopSearch.load(std::memory_order_relaxed))
+                        {
+                            board.unmake_move();
+                            return 0;
+                        }
                     }
                 }
             }
@@ -603,6 +761,8 @@ namespace Search
 
             board.unmake_move();
 
+            if (stopSearch.load(std::memory_order_relaxed)) return result;
+
             if (score > result.score)
             {
                 result.score = score;
@@ -638,8 +798,9 @@ namespace Search
         best.score = -Eval::INF;
         best.depth = 0;
 
-        stopSearch = false;
-        searchStart = std::chrono::steady_clock::now();
+        stopSearch.store(false, std::memory_order_relaxed);
+        set_search_time(allocate_position_time(board));
+        reset_search_clock();
 
         std::memset(killerMoves, 0, sizeof(killerMoves));
         std::memset(historyTable, 0, sizeof(historyTable));
@@ -671,8 +832,25 @@ namespace Search
         }
 
         // iterative deepening
+        std::int64_t lastIterationNs = 0;
+        double smoothedGrowthFactor = 2.50;
+        int stableIterations = 0;
+
         for (int depth = 1; depth <= maxDepth; depth++)
         {
+            // Do not start an iteration that is unlikely to finish in time.
+            if (depth > 1 && should_stop_before_next_iteration(
+                    lastIterationNs,
+                    smoothedGrowthFactor))
+            {
+                break;
+            }
+
+            iterationStartNs.store(
+                current_time_ns(),
+                std::memory_order_relaxed
+            );
+
             // aspiration window setup
             int delta = 20;
             int alpha, beta;
@@ -689,48 +867,102 @@ namespace Search
             }
 
             SearchResult current;
+            int aspirationResearches = 0;
 
             // aspiration window re-search
             while (true)
             {
                 current = search_root(board, depth, alpha, beta);
 
-                if (stopSearch) break;
+                if (stopSearch.load(std::memory_order_relaxed)) break;
 
                 if (current.score <= alpha)
                 {
+                    ++aspirationResearches;
                     alpha -= delta;
                     beta += delta;
                 }
                 else if (current.score >= beta)
                 {
+                    ++aspirationResearches;
                     beta += delta;
                     alpha -= delta;
                 }
-                else break;
+                else
+                {
+                    break;
+                }
 
                 delta *= 2;
             }
 
-            if (stopSearch) break;
+            // Never accept a partially completed iteration.
+            if (stopSearch.load(std::memory_order_relaxed)) break;
+
+            const std::int64_t iterationEndNs = current_time_ns();
+            const std::int64_t iterationStart = iterationStartNs.load(std::memory_order_relaxed);
+
+            const std::int64_t currentIterationNs =
+                std::max<std::int64_t>(
+                    1000000LL,
+                    iterationEndNs - iterationStart
+                );
+
+            if (lastIterationNs > 0)
+            {
+                const double observedGrowth =
+                    static_cast<double>(currentIterationNs) /
+                    static_cast<double>(lastIterationNs);
+
+                // Smooth noisy depth-to-depth growth instead of trusting one
+                // unusually cheap or expensive iteration.
+                smoothedGrowthFactor = std::clamp(
+                    smoothedGrowthFactor * 0.65 + observedGrowth * 0.35,
+                    1.20,
+                    3.50);
+            }
+
+            const int scoreSwing = depth > 1
+                ? std::abs(current.score - best.score)
+                : 0;
+            const bool bestMoveChanged =
+                depth > 1 && current.bestMove != best.bestMove;
+
+            int instability = 0;
+            if (scoreSwing >= 150) instability += 3;
+            else if (scoreSwing >= 75) instability += 2;
+            else if (scoreSwing >= 35) instability += 1;
+
+            if (bestMoveChanged) instability += 2;
+
+            if (aspirationResearches >= 2) instability += 2;
+            else if (aspirationResearches == 1) instability += 1;
+
+            if (instability == 0 && depth > 1) ++stableIterations;
+            else stableIterations = 0;
+
+            if (depth > 1) update_soft_time(instability, stableIterations);
+
+            lastIterationNs = currentIterationNs;
 
             best = current;
             best.depth = depth;
 
+            const std::int64_t elapsedMs = std::max<std::int64_t>(
+                1,
+                (current_time_ns() -
+                 searchStartNs.load(std::memory_order_relaxed)) / 1000000);
+            const U64 nps = nodes * 1000 / static_cast<U64>(elapsedMs);
+
+            // UCI timing telemetry
             std::cout
                 << "info depth " << depth
                 << " score cp " << current.score
+                << " time " << elapsedMs
+                << " nodes " << nodes
+                << " nps " << nps
                 << "\n";
         }
-
-        /* Nodes Per Second benchmark
-        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now() - searchStart).count();
-
-        std::cout << "nodes: " << nodes
-                << " nps: " << nodes * 1000 / elapsed
-                << "\n";
-        */
 
         return best;
     }

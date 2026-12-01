@@ -298,29 +298,30 @@ Used mainly in quiescence search.
 
 ## UCI Support (`uci.h`)
 
-The šaherator engine supports the Universal Chess Interface protocol, which allows it to communicate with GUI clients such as Arena Chess GUI, Cute Chess, or Lichess bot integrations.
+The Šaherator engine supports the Universal Chess Interface protocol, which allows it to communicate with GUI clients such as Arena Chess GUI, Cute Chess, or Lichess bot integrations.
 
 Currently implemented commands:
 
-* `uci`
-* `setoption`
-* `isready`
-* `ucinewgame`
-* `position (startpos / fen ...) (moves ...)`
-* `go (depth / movetime / time control / infinite / ponder)`
-* `ponderhit`
-* `stop`
-* `quit`
+- `uci`
+- `setoption`
+- `isready`
+- `ucinewgame`
+- `position (startpos / fen ...) (moves ...)`
+- `go (depth / movetime / time control / movestogo / infinite / ponder)`
+- `ponderhit`
+- `stop`
+- `quit`
 
-The engine also exposes two opening-book options:
+The engine also supports the following UCI options:
 
-* `OwnBook` (`check`, default `true`) enables or disables opening-book moves.
-* `BookFile` (`string`) selects a Polyglot `.bin` file. The default is `<embedded>` in the default build and `opening-book/komodo.bin` when embedding is disabled.
-* `SyzygyPath` (`string`) selects one or more directories containing Syzygy `.rtbw` and `.rtbz` files. Its default resolves to `<project-root>/tablebases/syzygy-3-5`, independent of the engine's working directory.
+- `Ponder` (`check`, default `true`) advertises pondering support.
+- `OwnBook` (`check`, default `true`) enables or disables opening-book moves.
+- `BookFile` (`string`) selects a Polyglot `.bin` file. The default is `<embedded>` in the default build and `opening-book/komodo.bin` when embedding is disabled.
+- `SyzygyPath` (`string`) selects one or more directories containing Syzygy `.rtbw` and `.rtbz` files. Its default resolves to `<project-root>/tablebases/syzygy-3-5`, independent of the engine's working directory.
 
 Examples sent by a UCI GUI:
 
-```text
+```
 setoption name OwnBook value false
 setoption name OwnBook value true
 setoption name BookFile value /path/to/my-book.bin
@@ -335,7 +336,7 @@ The book is loaded at engine startup. `OwnBook` only controls whether the loaded
 
 There is also a small debug command:
 
-* `d` → prints the current board state
+\* `d` → prints the current board state and its FEN representation.
 
 ### Position Parsing
 
@@ -353,16 +354,20 @@ After loading the position, it can also parse move sequences:
 
 Moves are validated by generating all legal moves and matching them against UCI notation.
 
-This ensures that illegal moves are rejected rather than corrupting board state.
+This ensures that illegal moves are rejected rather than corrupting board state. Invalid moves are reported to the error output.
 
-### Move Conversion
+### **Move Conversion**
 
-`move_to_string()` converts internal move encoding into standard UCI notation:
+`move_to_string()` converts internal move encoding into standard UCI notation.
 
-Example:
+`parse_move()` converts UCI move notation into the engine's internal move representation by generating legal moves and matching the supplied string.
 
-* `e2e4`
-* `e7e8q` (promotion)
+Examples:
+
+- `e2e4`
+- `e7e8q` (promotion)
+
+If a move cannot be matched against the legal move list, `parse_move()` returns `0`.
 
 ### Search Integration
 
@@ -376,11 +381,87 @@ the engine calls:
 
 `Search::find_best_move()`
 
-and returns:
+The worker thread returns:
 
 `bestmove <move>`
 
-This connects the move generator, evaluation function, and search system, allowing the engine to play actual games.
+If a ponder move is available, it is also included:
+
+`bestmove <move> ponder <move>`
+
+If no best move is available, the engine returns:
+
+`bestmove 0000`
+
+UCI output is protected by a mutex to prevent concurrent threads from writing to standard output simultaneously.
+
+### Time Control Commands
+
+The `go` command supports several search parameters:
+
+| Parameter         | Purpose                                               |
+| ----------------- | ----------------------------------------------------- |
+| `depth`           | Maximum search depth                                  |
+| `movetime`        | Fixed time allocation in milliseconds                 |
+| `wtime` / `btime` | Remaining clock time for each side                    |
+| `winc` / `binc`   | Clock increment for each side                         |
+| `movestogo`       | Number of moves remaining until the next time control |
+| `infinite`        | Search without a normal time limit                    |
+| `ponder`          | Start searching while waiting for the opponent's move |
+
+The parsed time control is passed to the search module and used by the time manager to calculate the initial search budget.
+
+The complete time control is also stored by search so that the budget can be recalculated when pondering ends.
+
+### Pondering
+
+The engine supports the UCI pondering workflow.
+
+When `go ponder` is received, search starts in a separate thread with normal time cutoffs disabled.
+
+When the GUI sends:
+
+`ponderhit`
+
+the engine recalculates its available time using the stored time control and current position, then disables pondering so normal search deadlines apply.
+
+### Thread Management
+
+Search is executed independently from the main UCI command loop.
+
+The engine uses:
+
+- a dedicated search worker thread
+- a mutex for synchronized UCI output
+- an atomic search-stop mechanism provided by the search module
+
+When a new search starts, any previous search is stopped and joined first.
+
+The `stop` command also stops and joins the active search thread, ensuring that the engine finishes the current search operation before continuing.
+
+### Initialization
+
+At startup, the UCI loop initializes the engine's required subsystems:
+
+- move generation tables
+- attack and between-square tables
+- evaluation data
+- opening book
+- Syzygy tablebases
+
+The board is then initialized to the standard starting position.
+
+### Opening Book Support
+
+The `opening_book.h` / `opening_book.cpp` module reads Polyglot opening books (`.bin` files) and handles book loading, Polyglot position hashing, move conversion, and weighted move selection independently of the engine's normal Zobrist hash and packed move format.
+
+### Syzygy Endgame Tablebases
+
+The `tablebase.h` / `tablebase.cpp` module integrates Fathom to access external Syzygy endgame tablebases.
+
+Tablebase configuration is managed through the `SyzygyPath` UCI option.
+
+For more details, see the dedicated **Syzygy Endgame Tablebases** section.
 
 ---
 
@@ -392,12 +473,12 @@ The `opening_book.h` / `opening_book.cpp` module reads Polyglot opening books (`
 
 Each record is 16 bytes, with multi-byte fields stored in big-endian order:
 
-| Field | Size |
-| --- | ---: |
+| Field        | Size    |
+| ------------ | ------- |
 | Position key | 8 bytes |
 | Encoded move | 2 bytes |
-| Move weight | 2 bytes |
-| Learn value | 4 bytes |
+| Move weight  | 2 bytes |
+| Learn value  | 4 bytes |
 
 The file must contain complete records and be sorted by position key. Invalid, unsorted, or empty files are rejected. The `learn` value is read as part of each record; move choice is weighted by the record's `weight` field.
 
@@ -415,14 +496,14 @@ At the beginning of `Search::find_best_move()`, the engine probes the book befor
 
 The UCI options are:
 
-| Option | Type | Default | Purpose |
-| --- | --- | --- | --- |
-| `OwnBook` | check | `true` | Enable or disable book probing while retaining loaded book data. |
+| Option     | Type   | Default                                   | Purpose                                                                                                                                 |
+| ---------- | ------ | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `OwnBook`  | check  | `true`                                    | Enable or disable book probing while retaining loaded book data.                                                                        |
 | `BookFile` | string | `<embedded>` or `opening-book/komodo.bin` | Load a Polyglot book from the given path, unload it with `<empty>`, or select the embedded book with `<embedded>` in an embedded build. |
 
 Example:
 
-```text
+```
 setoption name BookFile value /home/user/chess/my-book.bin
 setoption name OwnBook value false
 ```
@@ -433,7 +514,7 @@ Paths containing spaces may be surrounded with double quotes. To load another bo
 
 Embedding is enabled by default. Configure a separate build directory to select a different book:
 
-```sh
+```
 cmake -S . -B build-embedded \
   -DCMAKE_BUILD_TYPE=Release \
   -DSAHERATOR_EMBED_OPENING_BOOK=ON \
@@ -451,7 +532,7 @@ Saherator uses the Fathom probe library to read external Syzygy tablebase files.
 
 Set the UCI option to the directory containing the `.rtbw` (WDL) and `.rtbz` (DTZ) files:
 
-```text
+```
 setoption name SyzygyPath value tablebases/syzygy-3-5
 ```
 
@@ -529,27 +610,22 @@ Pawn evaluation includes:
 
 #### Doubled pawns
 
-Penalizes multiple pawns on the same file:
-
-* stronger penalty in middlegame
-* weaker in endgame
+Penalizes multiple pawns on the same file.
+Stronger penalty in middlegame, weaker in endgame.
 
 #### Isolated pawns
 
 A pawn is considered isolated if no friendly pawns exist on adjacent files.
-
 Penalty is applied per pawn.
 
 #### Connected pawns
 
 Rewards pawns that support or are supported by other friendly pawns.
-
 Includes bonuses for connected pawn formations and phalanxes.
 
 #### Passed pawns
 
 A pawn is considered passed if no enemy pawns exist in its forward passed-pawn mask.
-
 Bonus increases as the pawn advances:
 
 * small early bonus
@@ -578,7 +654,6 @@ This rewards active piece placement and control of the board.
 ### Piece Outposts
 
 Knights and bishops are rewarded for occupying advanced outpost squares.
-
 An outpost must:
 
 * be supported by a friendly pawn
@@ -592,20 +667,15 @@ Rooks are rewarded for file and rank activity:
 
 #### Open file
 
-No pawns on the file:
-
-* highest bonus
+No pawns on the file - highest bonus
 
 #### Semi-open file
 
-Only enemy pawns present:
-
-* smaller bonus
+Only enemy pawns present - smaller bonus
 
 #### Seventh rank
 
 Rooks occupying the seventh rank receive an additional bonus.
-
 This encourages rooks to occupy active lines and penetrate the opponent's position.
 
 ### Bishop Pair
@@ -624,12 +694,11 @@ King safety is evaluated using two components:
 #### Pawn shield
 
 Evaluates friendly pawn protection in front of the king.
-
 Result:
 
-* no pawns → heavier penalty
-* partial pawn shield → moderate penalty
-* sufficient pawn protection → reduced penalty
+* no pawns - heavier penalty
+* partial pawn shield - moderate penalty
+* sufficient pawn protection - reduced penalty
 
 #### Enemy attack pressure
 
@@ -686,11 +755,11 @@ The search module is responsible for exploring the game tree and finding the bes
 
 It is built around a **Negamax alpha-beta framework**, extended with multiple modern pruning and ordering techniques:
 
-* transposition table acceleration
-* aggressive move ordering
-* pruning (null move, LMR...)
-* quiescence stabilization
-* iterative deepening with aspiration windows
+- transposition table acceleration
+- aggressive move ordering
+- pruning (null move, LMR...)
+- quiescence stabilization
+- iterative deepening with aspiration windows
 
 This allows for **fast cutoff-heavy search behavior while maintaining tactical stability**.
 
@@ -698,7 +767,7 @@ This allows for **fast cutoff-heavy search behavior while maintaining tactical s
 
 Main entry point:
 
-```cpp
+```
 find_best_move()
 ```
 
@@ -706,7 +775,7 @@ Search progressively increases depth until time runs out, always returning the b
 
 ### Negamax Search
 
-```cpp
+```
 negamax(Board &board, int depth, int alpha, int beta)
 ```
 
@@ -714,21 +783,21 @@ Core recursive function of the engine.
 
 Features:
 
-* alpha-beta pruning
-* transposition table cuts
-* mate distance pruning
-* null move pruning
-* reverse futility pruning
-* check extensions
-* late move reductions (LMR)
-* principal variation search (PVS-style re-search)
-* repetition + 50-move rule detection
+- alpha-beta pruning
+- transposition table cuts
+- mate distance pruning
+- null move pruning
+- reverse futility pruning
+- check extensions
+- late move reductions (LMR)
+- principal variation search (PVS-style re-search)
+- repetition + 50-move rule detection
 
 Mate scores are adjusted by ply to prefer faster mates.
 
 ### Quiescence Search
 
-```cpp
+```
 quiescence(Board &board, int alpha, int beta)
 ```
 
@@ -738,10 +807,10 @@ Only evaluates **capture moves**, preventing horizon effect.
 
 Includes:
 
-* stand-pat evaluation
-* delta pruning
-* TT cutoffs
-* capture ordering (MVV-LVA)
+- stand-pat evaluation
+- delta pruning
+- TT cutoffs
+- capture ordering (MVV-LVA)
 
 ### Transposition Table
 
@@ -749,17 +818,17 @@ Fixed-size hash table indexed by Zobrist key:
 
 Stores:
 
-* position key
-* best move
-* score
-* search depth
-* node flag (exact / alpha / beta)
+- position key
+- best move
+- score
+- search depth
+- node flag (exact / alpha / beta)
 
 Used for:
 
-* pruning repeated positions
-* move ordering
-* improving cutoff rates
+- pruning repeated positions
+- move ordering
+- improving cutoff rates
 
 ### Move Ordering
 
@@ -798,10 +867,10 @@ Moves searched later in move ordering are searched at reduced depth.
 
 Conditions:
 
-* not a capture or promotion
-* not in check
-* late in move list
-* sufficient depth
+- not a capture or promotion
+- not in check
+- late in move list
+- sufficient depth
 
 If reduced search improves alpha, full re-search is performed.
 
@@ -815,8 +884,8 @@ This ensures forced lines are searched more accurately.
 
 At root, search starts with a narrow window around previous score:
 
-* if score is outside window - re-search with wider bounds
-* otherwise accept result
+- if score is outside window - re-search with wider bounds
+- otherwise accept result
 
 This improves efficiency in stable positions.
 
@@ -824,8 +893,8 @@ This improves efficiency in stable positions.
 
 Search terminates branches early if:
 
-* 3-fold repetition is detected (via Zobrist history)
-* 50-move rule is reached
+- 3-fold repetition is detected (via Zobrist history)
+- 50-move rule is reached
 
 ### Mate Handling
 
@@ -837,11 +906,21 @@ They are adjusted by `board.ply` so that faster mates are preferred.
 
 Search is time-controlled via:
 
-* `allocatedTimeMs`
-* `stopSearch` flag
-* periodic time checks (every ~2048 nodes)
+- `allocatedTimeMs`
+- `stopSearch` flag
+- periodic time checks (every \~2048 nodes)
+- adaptive soft deadline based on search instability
+- hard deadline to prevent excessive time usage
 
-Search stops safely at any depth and returns the best completed iteration.
+Search predicts the duration of the next iteration using observed iteration growth and avoids starting an iteration that is unlikely to finish within the remaining budget.
+
+Search instability is measured using:
+
+- changes in the best root move
+- significant evaluation swings between iterations
+- aspiration window re-searches
+
+Unstable positions are allowed more time, while stable positions can stop earlier.
 
 Pondering mode disables time cutoff checks.
 
@@ -858,26 +937,32 @@ depth 3 → refinement
 
 Each iteration improves move ordering for the next one.
 
+Iteration durations are monitored to estimate the cost of the next iteration. This helps the engine avoid starting a search iteration that is unlikely to complete before its deadline.
+
+The best move from the last completed iteration is preserved if search stops during a deeper iteration.
+
 ### Root Search
 
-```cpp
+```
 search_root()
 ```
 
 Handles:
 
-* full move list generation
-* ordering using TT move
-* evaluating each root move via negamax
-* extracting ponder move from TT
+- full move list generation
+- ordering using TT move
+- evaluating each root move via negamax
+- extracting ponder move from TT
+
+Root move information is also used by time management to estimate position complexity.
 
 ### History Heuristic
 
 Quiet moves that cause beta cutoffs are rewarded:
 
-* scaled by depth²
-* normalized to prevent overflow
-* stored per from-to square pair
+- scaled by depth²
+- normalized to prevent overflow
+- stored per from-to square pair
 
 This improves long-term move ordering quality.
 
@@ -885,37 +970,43 @@ This improves long-term move ordering quality.
 
 Two killer moves are stored per ply:
 
-* non-capture moves that cause beta cutoffs
-* prioritized in future searches at same depth
+- non-capture moves that cause beta cutoffs
+- prioritized in future searches at same depth
 
 ### Future Improvements
 
-* singular extensions
-* razoring
-* improved SEE-based pruning
-* SMP parallel search
-* neural evaluation integration
+- singular extensions
+- razoring
+- improved SEE-based pruning
+- SMP parallel search
+- neural evaluation integration
 
 ---
 
 ## Time Management (`timeman.h`)
 
-This module handles how much time the engine should spend per move based on UCI time controls.
+This module handles how much time the engine should spend per move based on UCI time controls and the characteristics of the current position.
 
-UCI gives time --> timeman allocates budget --> iterative deepening search runs -->
-constantly checks time --> stops safely --> returns best completed depth result.
+UCI gives time --> timeman allocates budget --> iterative deepening search runs --> search monitors time and instability --> stops safely --> returns best completed depth result.
 
 ### TimeControl
 
-```cpp
+```
 struct TimeControl {...};
 ```
 
 Represents time data from UCI `go` command.
 
+Stores:
+
+- remaining time for both sides (`wtime / btime`)
+- increment for both sides (`winc / binc`)
+- fixed move time (`movetime`)
+- moves remaining until the next time control (`movestogo`)
+
 ### Time Allocation
 
-```cpp
+```
 int allocate_time(const Board& board, const TimeControl& tc);
 ```
 
@@ -923,15 +1014,88 @@ Returns how many milliseconds the engine should think for the current move.
 
 This function:
 
-* Uses remaining clock time (`wtime / btime`)
-* Adds a portion of increment (`winc / binc`)
-* Adjusts based on game phase:
+- Uses remaining clock time (`wtime / btime`)
+- Adds a portion of increment (`winc / binc`)
+- Adjusts allocation based on game phase
+- Uses an estimated number of remaining moves when `movestogo` is not provided
+- Respects `movestogo` when supplied
+- Keeps a safety reserve to reduce the risk of flagging
+- Uses a minimum thinking time when sufficient clock time is available
 
-  * opening → more conservative
-  * middlegame → most time usage
-  * endgame → slightly faster moves
-* Keeps a safety reserve so the engine doesn’t flag
+Game phase is estimated from remaining material:
 
-If `movetime` is set, it overrides everything.
+- opening → more conservative allocation
+- middlegame → larger allocation
+- endgame → adjusted allocation based on the estimated remaining game length
+
+Increment usage is adjusted according to the remaining clock:
+
+- lower clocks use a more conservative increment factor
+- larger clocks allow more increment to be used
+
+If `movetime` is set, it overrides normal clock-based allocation.
+
+### Position Complexity Adjustment
+
+```
+int adjust_time_for_complexity(
+    const Board& board,
+    const TimeControl& tc,
+    int allocatedMs,
+    int legalMoves,
+    int forcingMoves
+);
+```
+
+Adjusts the initial time allocation according to the complexity of the root position.
+
+Considers:
+
+- number of legal moves
+- number of forcing moves, including captures and promotions
+
+More complex positions receive additional time, subject to the available clock and safety reserve.
+
+Fixed `movetime` searches are not adjusted by this function.
+
+### Search Time Management
+
+Search dynamically manages its allocated time using two deadlines:
+
+- **soft deadline** – determines when the engine should normally stop searching
+- **hard deadline** – prevents search from exceeding its allocated time
+
+The soft deadline is adjusted according to search instability:
+
+- best move changes between iterations
+- significant evaluation swings
+- aspiration window re-searches
+
+Unstable searches can use a larger portion of their allocated time. Stable searches can stop earlier.
+
+Fixed `movetime` searches use a soft deadline close to the hard deadline.
+
+### Iteration Time Prediction
+
+Search monitors the duration of completed iterations and estimates the time required for the next one.
+
+The prediction uses a smoothed growth factor based on previous iteration durations.
+
+Before starting another iteration, search checks whether the predicted duration, including a safety margin, fits within the remaining time budget.
+
+This reduces the risk of spending time on an iteration that cannot finish before the deadline.
+
+### Pondering Integration
+
+When pondering, normal time cutoffs are disabled.
+
+When a `ponderhit` command is received, time management recalculates the available budget using the current clock information and position complexity.
+
+### Future Improvements
+
+- persistent clock-usage tracking across moves
+- more advanced tactical complexity estimation
+- evaluation-aware time allocation
+- improved root-move instability detection
 
 ---
