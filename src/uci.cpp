@@ -6,6 +6,7 @@
 #include "eval.h"
 #include "opening_book.h"
 #include "tablebase.h"
+#include "perft.h"
 
 #include <sstream>
 #include <iostream>
@@ -312,13 +313,18 @@ namespace UCI
         TimeMan::TimeControl tc;
 
         int depth = MAX_DEPTH;
+        int perftDepth = -1;
         bool ponder = false;
 
         std::string token;
 
         while (iss >> token)
         {
-            if (token == "depth")
+            if (token == "perft")
+            {
+                iss >> perftDepth;
+            }
+            else if (token == "depth")
             {
                 iss >> depth;
             }
@@ -356,21 +362,29 @@ namespace UCI
             }
         }
 
-        // stop old search cleanly
+        // Stop old search cleanly
         stop_search_thread();
 
-        // store full time control in search (needed for ponderhit recompute)
+        // Perft execution
+        if (perftDepth >= 0)
+        {
+            perft_divide(board, perftDepth);
+            return;
+        }
+
+        // Store full time control in search (needed for ponderhit recompute)
         Search::set_time_control(tc);
 
-        // compute initial search time
+        // Compute initial search time
         Search::set_search_time(TimeMan::allocate_time(board, tc));
 
-        // set pondering state
+        // Set pondering state
         Search::set_pondering(ponder);
 
-        // launch search thread
+        // Launch search thread
         searchThread = std::thread(search_worker, board, depth);
     }
+
 
     //--------------------------------------------------
     // MAIN LOOP

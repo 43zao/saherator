@@ -78,8 +78,7 @@ For the file format, runtime configuration, and supported UCI options, see [Open
 - Static exchange evaluation (SEE)
 - Quiescence improvements
 - Incremental cached evaluations
-- Adding perft to UCI
-- Adding namespaces to board, movegen, attacks
+- Standardized namespaces (board, movegen, attacks...)
 - Recapture, passed pawn extensions
 - Aspiration window tuning
 - History heuristic decay

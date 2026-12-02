@@ -13,7 +13,7 @@
 // setoption (ownbook / bookfile / syzygypath)
 // ucinewgame
 // position (startpos / fen ...) (moves ...)
-// go (depth / movetime / time control / movestogo / infinite / ponder)
+// go (perft / depth / movetime / time control / movestogo / infinite / ponder)
 // ponderhit
 // stop
 // quit

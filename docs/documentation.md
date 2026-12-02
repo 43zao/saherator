@@ -307,7 +307,7 @@ Currently implemented commands:
 - `isready`
 - `ucinewgame`
 - `position (startpos / fen ...) (moves ...)`
-- `go (depth / movetime / time control / movestogo / infinite / ponder)`
+- `go (perft / depth / movetime / time control / movestogo / infinite / ponder)`
 - `ponderhit`
 - `stop`
 - `quit`
@@ -368,6 +368,24 @@ Examples:
 - `e7e8q` (promotion)
 
 If a move cannot be matched against the legal move list, `parse_move()` returns `0`.
+
+### Perft
+
+`go perft <depth>`
+
+Runs the perft search against the current position.
+
+Uses the UCI thread, so it freezes inputs until the search is finished.
+
+Prints divided stats for each root move:
+- Total nodes
+- Captures
+- En passants
+- Castles
+- Promotions
+- Checks
+
+Also measures time and calculates Nodes per Second.
 
 ### Search Integration
 

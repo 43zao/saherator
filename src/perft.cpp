@@ -1,4 +1,8 @@
 #include "perft.h"
+#include "movegen.h"
+#include "attacks.h"
+#include <chrono>
+#include <iostream>
 
 // helper: square index (0..63) -> "a1".."h8"
 inline static std::string square_to_str(int sq)
@@ -28,7 +32,27 @@ inline static std::string move_to_string(U32 m)
     return s;
 }
 
-// recursive perft
+// Classifies a move after it has been made.
+static void classify_perft_move(Board &board, U32 mv, PerftStats &stats)
+{
+    int flags = move_flags(mv);
+
+    if (flags & (MF_CAPTURE | MF_EP)) stats.captures++;
+
+    if (flags & MF_EP) stats.ep++;
+
+    if (flags & MF_CASTLE) stats.castles++;
+
+    if (flags & MF_PROMO) stats.promotions++;
+
+    // The side to move is now the opponent.
+    Color movedSide = opposite(board.stm);
+    int oppKing = find_king_sq(board, board.stm);
+
+    if (square_attacked(board, oppKing, movedSide)) stats.checks++;
+}
+
+// Recursive perft
 void perft_recursive(Board &board, int depth, PerftStats &stats)
 {
     if (depth == 0)
@@ -42,31 +66,20 @@ void perft_recursive(Board &board, int depth, PerftStats &stats)
 
     for (int i = 0; i < moves.count; i++)
     {
-        Move mv = moves.moves[i];
-        // classify move
-        int flags = move_flags(mv);
-        if (flags & MF_CAPTURE)
-            stats.captures++;
-        if (flags & MF_EP)
-            stats.ep++;
-        if (flags & MF_CASTLE)
-            stats.castles++;
-        if (flags & MF_PROMO)
-            stats.promotions++;
+        U32 mv = moves.moves[i];
 
         board.make_move(mv);
 
-        Color movedSide = opposite(board.stm);
-        int oppKing = find_king_sq(board, board.stm);
-        if (square_attacked(board, oppKing, movedSide))
-            stats.checks++;
+        // Only classify moves on the final ply.
+        if (depth == 1) classify_perft_move(board, mv, stats);
 
         perft_recursive(board, depth - 1, stats);
+
         board.unmake_move();
     }
 }
 
-// divide with stats and timing
+// Divide with statistics and timing
 void perft_divide(Board &board, int depth)
 {
     if (depth < 1) return;
@@ -81,10 +94,15 @@ void perft_divide(Board &board, int depth)
 
     for (int i = 0; i < moves.count; i++)
     {
-        Move mv = moves.moves[i];
+        U32 mv = moves.moves[i];
+
         board.make_move(mv);
 
         PerftStats stats;
+
+        // At depth 1, root moves are themselves the final ply.
+        if (depth == 1) classify_perft_move(board, mv, stats);
+
         perft_recursive(board, depth - 1, stats);
 
         board.unmake_move();
@@ -111,7 +129,7 @@ void perft_divide(Board &board, int depth)
               << ", Checks: " << totalStats.checks << "\n";
 
     std::cout << "Time: " << elapsed << "s, Nodes/sec: "
-              << (double)totalNodes / elapsed << "\n";
+              << (elapsed > 0.0 ? totalNodes / elapsed : 0.0) << "\n";
 }
 
 void perft_divide_plain(Board &board, int depth)

@@ -1,9 +1,5 @@
 #pragma once
 #include "board.h"
-#include "movegen.h"
-#include "attacks.h"
-#include <chrono>
-#include <iostream>
 
 // Standard perft tests for move generation correctness.
 

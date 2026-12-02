@@ -1,6 +1,4 @@
 #include <iostream>
-#include <string>
-
 #include "utils.h"
 #include "board.h"
 #include "movegen.h"
@@ -9,6 +7,8 @@
 #include "search.h"
 #include "eval.h"
 #include "timeman.h"
+#include "opening_book.h"
+#include "tablebase.h"
 #include "perft.h"
 #include "tests.h"
 
@@ -23,6 +23,9 @@
 // init_movegen();
 // init_between_tables();
 // Eval::init_eval();
+// OpeningBook::initialize(bookFile);
+// OpeningBook::set_enabled(ownBook);
+// Tablebase::initialize(syzygyPath);
 
 
 int main([[maybe_unused]] int argc, [[maybe_unused]] char *argv[])
