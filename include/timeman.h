@@ -16,6 +16,7 @@ namespace TimeMan
 
         int movetime = -1;
         int movestogo = 0;
+        bool infinite = false;
     };
 
     // Fraction of the increment that may be added to the normal allocation.

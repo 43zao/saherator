@@ -96,6 +96,8 @@ Before each move, the engine stores:
 * en passant state
 * halfmove clock
 
+The halfmove clock is reset by pawn moves, captures and promotions (including quiet promotions).
+
 This allows fast `make_move()` / `unmake_move()` operations during:
 
 * move generation validation
@@ -119,7 +121,9 @@ The board tracks a full Zobrist hash for each position using:
 * en passant hashes
 * side-to-move hash
 
-This is currently used for transposition tables in search.
+The en passant square is only recorded and hashed when an enemy pawn can actually capture onto it, both after a double pawn push and when loading a FEN. Positions that are identical for all practical purposes therefore always hash identically, which keeps repetition detection and the transposition table correct.
+
+This is used for transposition tables and repetition detection in search.
 
 ### Null move support
 
@@ -397,7 +401,7 @@ When the GUI sends:
 
 the engine calls:
 
-`Search::find_best_move()`
+`Search::find_best_move_uci()`
 
 The worker thread returns:
 
@@ -411,7 +415,15 @@ If no best move is available, the engine returns:
 
 `bestmove 0000`
 
-UCI output is protected by a mutex to prevent concurrent threads from writing to standard output simultaneously.
+While searching, the engine prints a UCI `info` line after every completed iteration:
+
+`info depth <d> score cp <n> time <ms> nodes <n> nps <n> pv <moves...>`
+
+Forced mates are reported as `score mate <n>` (negative when the engine is being mated). The principal variation is rebuilt from the transposition table and validated move by move.
+
+Responses written by the UCI thread are protected by a mutex to prevent concurrent writes to standard output. Search `info` lines are written directly by the search thread and are flushed after every line.
+
+While pondering or during `go infinite`, `bestmove` is withheld until `stop` or `ponderhit` arrives, as the UCI protocol requires, even if the search finishes earlier (for example at the maximum depth or on a tablebase hit).
 
 ### Time Control Commands
 
@@ -419,13 +431,15 @@ The `go` command supports several search parameters:
 
 | Parameter         | Purpose                                               |
 | ----------------- | ----------------------------------------------------- |
-| `depth`           | Maximum search depth                                  |
+| `depth`           | Maximum search depth (default `MAX_SEARCH_DEPTH`, 64) |
 | `movetime`        | Fixed time allocation in milliseconds                 |
 | `wtime` / `btime` | Remaining clock time for each side                    |
 | `winc` / `binc`   | Clock increment for each side                         |
 | `movestogo`       | Number of moves remaining until the next time control |
-| `infinite`        | Search without a normal time limit                    |
+| `infinite`        | Search without a time limit until `stop` is received  |
 | `ponder`          | Start searching while waiting for the opponent's move |
+
+A `go` command with no depth, time or `infinite` parameters is treated as `go infinite`.
 
 The parsed time control is passed to the search module and used by the time manager to calculate the initial search budget.
 
@@ -456,6 +470,10 @@ The engine uses:
 When a new search starts, any previous search is stopped and joined first.
 
 The `stop` command also stops and joins the active search thread, ensuring that the engine finishes the current search operation before continuing.
+
+The search stop flag is re-armed by `Search::set_time_control()`, which `go` calls on the UCI thread after the previous search has been joined and before the new worker is started. This means a `stop` that arrives immediately after `go` cannot be lost.
+
+On `ucinewgame` the active search is stopped, the board is reset and `Search::new_game()` clears the transposition table, killer moves and history.
 
 ### Initialization
 
@@ -508,7 +526,7 @@ For a matching position, the module ignores zero-weight or illegal book moves an
 
 ### Search behavior
 
-At the beginning of `Search::find_best_move()`, the engine probes the book before iterative deepening. If a legal book move is found, it returns that move immediately. If book use is disabled or the position has no usable entry, the normal search runs.
+At the beginning of `Search::find_best_move_uci()`, after the root tablebase probe and before iterative deepening, the engine probes the book. If the book returns a move that is also among the position's legal moves, it returns that move immediately. If book use is disabled, the position has no usable entry, or the move is not legal, the normal search runs.
 
 ### Runtime book selection through UCI
 
@@ -556,7 +574,7 @@ setoption name SyzygyPath value tablebases/syzygy-3-5
 
 Use `setoption name SyzygyPath value <empty>` to disable tablebases. A colon-separated path list is supported on Unix-like systems; use semicolons on Windows when combining directories.
 
-At the root, Fathom's root probe returns a tablebase-approved move and WDL result, using DTZ data when available to account for the 50-move rule. Inside search, WDL probes are used when the position has no castling rights, contains no more pieces than the loaded set supports, and the halfmove clock is zero. Positions with castling rights or unavailable table files continue through normal search. Tablebase wins and losses use decisive search scores; cursed wins and blessed losses are treated as draws.
+At the root, Fathom's root probe returns a tablebase-approved move and WDL result, using DTZ data when available to account for the 50-move rule. Inside search, WDL probes are used when the position has no castling rights, contains no more pieces than the loaded set supports, and the halfmove clock is zero. Positions with castling rights or unavailable table files continue through normal search. Tablebase wins and losses use decisive search scores, adjusted by ply so that faster wins are preferred; cursed wins and blessed losses are treated as draws. Probes are skipped when the side to move is in check, and WDL results are cached in the transposition table so repeated visits do not probe the files again.
 
 Fathom is included under its MIT license in `third_party/fathom`. The Syzygy files themselves remain a separate user-managed download.
 
@@ -771,25 +789,40 @@ Potential upgrades include:
 
 The search module is responsible for exploring the game tree and finding the best move within a given time or depth constraint.
 
-It is built around a **Negamax alpha-beta framework**, extended with multiple modern pruning and ordering techniques:
+It is built around a **Negamax alpha-beta framework with principal variation search (PVS)**, extended with modern pruning, reduction and ordering techniques:
 
-- transposition table acceleration
-- aggressive move ordering
-- pruning (null move, LMR...)
-- quiescence stabilization
+- transposition table acceleration (2-way buckets)
+- move ordering (TT move, captures, killers, history)
+- pruning (null move, reverse futility, futility, late move pruning)
+- late move reductions and internal iterative reduction
+- quiescence stabilization with check evasions
 - iterative deepening with aspiration windows
+- Syzygy tablebase and opening book probing
 
 This allows for **fast cutoff-heavy search behavior while maintaining tactical stability**.
 
 ### Core Search Architecture
 
-Main entry point:
+Main entry point used by the UCI layer:
 
 ```
-find_best_move()
+find_best_move_uci(Board &board, int maxDepth = MAX_SEARCH_DEPTH)
 ```
 
-Search progressively increases depth until time runs out, always returning the best completed iteration.
+`MAX_SEARCH_DEPTH` (64) is the default and maximum iteration depth.
+
+A search proceeds in this order:
+
+1. If the root has no legal moves, a null move is returned with a mate or stalemate score.
+2. Root tablebase probe (Fathom). A hit returns the tablebase move immediately.
+3. Opening book probe. The book move must be among the legal moves, otherwise it is ignored.
+4. If there is exactly one legal move and a clock is running, it is played immediately.
+5. Iterative deepening (see below).
+6. If no iteration produced a move (search stopped almost instantly), the first legal move is returned instead of a null move.
+7. The ponder move is taken from the principal variation and validated against the legal moves.
+8. While pondering or in `go infinite`, the function waits for `stop` or `ponderhit` before returning, as UCI requires.
+
+The search returns the best result found, which is normally the last completed iteration (see **Root Search** for when a partial iteration is used).
 
 ### Negamax Search
 
@@ -797,21 +830,40 @@ Search progressively increases depth until time runs out, always returning the b
 negamax(Board &board, int depth, int alpha, int beta)
 ```
 
-Core recursive function of the engine.
+Core recursive function of the engine. It is a thin wrapper around an internal search node function that also tracks whether a null move is allowed.
 
 Features:
 
-- alpha-beta pruning
-- transposition table cuts
+- alpha-beta pruning with PVS
+- transposition table cuts (non-PV nodes only)
+- tablebase probing
 - mate distance pruning
-- null move pruning
 - reverse futility pruning
+- null move pruning
+- internal iterative reduction
+- late move pruning and futility pruning
 - check extensions
 - late move reductions (LMR)
-- principal variation search (PVS-style re-search)
 - repetition + 50-move rule detection
 
-Mate scores are adjusted by ply to prefer faster mates.
+Order of work inside a node:
+
+1. `depth <= 0` goes straight to quiescence.
+2. Guards against exceeding the board history or search ply limits.
+3. Repetition and 50-move draw checks.
+4. Mate distance pruning.
+5. Transposition table probe.
+6. Tablebase probe.
+7. Static evaluation (skipped when in check) and the "improving" flag.
+8. Reverse futility pruning, null move pruning, internal iterative reduction.
+9. Move generation, ordering and the move loop.
+10. Transposition table store.
+
+A node is a **PV node** when its window is wider than one point. Pruning and TT cutoffs are generally disabled in PV nodes to keep exact scores and principal variations intact.
+
+The search is fail-soft: nodes return the best score found even when it lies outside the window.
+
+The "improving" flag is true when the static evaluation is higher than it was two plies earlier. It makes pruning and reductions slightly more or less aggressive.
 
 ### Quiescence Search
 
@@ -819,65 +871,108 @@ Mate scores are adjusted by ply to prefer faster mates.
 quiescence(Board &board, int alpha, int beta)
 ```
 
-Used when depth reaches zero.
-
-Only evaluates **capture moves**, preventing horizon effect.
+Used when depth reaches zero. Prevents the horizon effect by resolving captures.
 
 Includes:
 
+- repetition and 50-move draw detection
+- TT and tablebase probing
 - stand-pat evaluation
-- delta pruning
-- TT cutoffs
+- per-move delta pruning (captured piece value + 200 margin; promotions and in-check nodes exempt)
 - capture ordering (MVV-LVA)
+
+When the side to move is **in check**, there is no stand-pat: every legal evasion is searched, and a checkmate is detected if none exist.
+
+Known limitation: quiet promotions are not searched because `generate_captures()` does not produce them.
 
 ### Transposition Table
 
-Fixed-size hash table indexed by Zobrist key:
+Fixed-size hash table indexed by Zobrist key. The size is set at compile time by `TT_SIZE` (2^25 entries of 16 bytes, i.e. 512 MB). There is currently no `Hash` UCI option.
 
-Stores:
+Each entry stores:
 
 - position key
 - best move
-- score
-- search depth
-- node flag (exact / alpha / beta)
+- score (16-bit)
+- node flag (exact / upper bound / lower bound)
+- search depth (8-bit)
+
+Entries are grouped into **buckets of two adjacent slots** inside the same array, so the total capacity equals `TT_SIZE`.
+
+- slot 0 is depth-preferred
+- slot 1 is always-replace
+- when a new position displaces slot 0, the old entry is demoted to slot 1
+- a shallower result never overwrites a deeper result for the same position
+
+Mate and tablebase scores are stored relative to the node (adjusted by ply) and converted back when read. Tablebase hits are stored at a very high depth so they are reused instead of being probed again.
 
 Used for:
 
-- pruning repeated positions
+- pruning repeated positions (non-PV nodes)
 - move ordering
-- improving cutoff rates
+- extracting the principal variation and ponder move
+
+`Search::new_game()` clears the table, killers and history. It is called on `ucinewgame`.
 
 ### Move Ordering
 
-Moves are ordered before search to maximize pruning efficiency.
+Moves are scored once per node and selected one at a time (selection step), which is cheaper than sorting because most nodes cut off within the first few moves.
 
 Priority:
 
 1. transposition table move
-2. captures (MVV-LVA)
-3. killer moves
-4. history heuristic
+2. queen promotions (captures first)
+3. captures (MVV-LVA by piece type)
+4. killer moves
+5. quiet moves by history score
+6. underpromotions
 
 Killer moves are stored per ply.
 
-History heuristic rewards quiet moves that cause beta cutoffs.
+### History Heuristic
+
+History is stored per side and from-to square pair.
+
+- Quiet moves that cause a beta cutoff receive a bonus (depth², capped).
+- Quiet moves searched before the cutoff receive the same amount as a malus.
+- Updates use gravity normalization so values stay bounded.
+- Between searches the table is halved (aged) rather than cleared.
+
+### Killer Moves
+
+Two killer moves are stored per ply:
+
+- non-capture moves that cause beta cutoffs
+- prioritized in future searches at the same ply
+
+They are cleared at the start of each search.
 
 ### Reverse Futility Pruning
 
-Applied in quiet, non-check positions at shallow search depths.
+Applied in non-PV, non-check nodes at depth 6 or less, when beta is not a mate/tablebase score.
 
-If the evaluation already exceeds beta by a depth-dependent margin, the search immediately returns a beta cutoff.
+If the static evaluation exceeds beta by `100 * depth`, the node returns `eval - margin` without searching.
 
 Used to avoid spending time on positions that are already evaluated as significantly better than the opponent can tolerate.
 
 ### Null Move Pruning
 
-Applied in non-check positions with sufficient material:
+Applied in non-PV, non-check nodes with depth 3 or more, when the static evaluation is at least beta and the side to move has non-pawn material.
 
-If a reduced-depth search after a null move still fails high, the position is cut off.
+The reduction is `3 + depth / 4 + min((eval - beta) / 200, 3)`.
 
-Used to detect overwhelmingly strong positions early.
+If the null move search still fails high, the node is cut off. A mate or tablebase score is never returned from a null move search (beta is returned instead). Two null moves in a row are not allowed.
+
+### Internal Iterative Reduction
+
+At depth 4 or more, when no transposition table move exists, the node is searched one ply shallower.
+
+### Late Move Pruning and Futility Pruning
+
+Both apply only to quiet, non-checking moves, after the first move, in non-PV nodes that are not in check.
+
+- **Late move pruning** (depth 6 or less): skips quiet moves beyond `3 + depth²` (half that when not improving).
+- **Futility pruning** (depth 3 or less): skips quiet moves when `eval + 120 + 90 * depth <= alpha`.
 
 ### Late Move Reductions (LMR)
 
@@ -886,24 +981,28 @@ Moves searched later in move ordering are searched at reduced depth.
 Conditions:
 
 - not a capture or promotion
-- not in check
-- late in move list
-- sufficient depth
+- does not give check
+- depth 3 or more
+- move index 3 or later (4 or later in PV nodes)
 
-If reduced search improves alpha, full re-search is performed.
+The base reduction comes from a logarithmic table of depth and move number. It is reduced in PV nodes, for killer moves and for moves with a good history score, and increased when the position is not improving. It never reduces the search below depth 1.
+
+If the reduced search improves alpha, a full-depth null-window re-search follows. In PV nodes a full-window re-search is done if the move is still between alpha and beta. Moves searched without a reduction are not searched twice.
 
 ### Check Extensions
 
-If the side to move is in check, depth is increased by 1.
+If a move gives check, its search depth is increased by 1.
 
-This ensures forced lines are searched more accurately.
+The extension is bounded: it only applies while the distance from the root is less than twice the current iteration depth, which prevents runaway check sequences.
 
 ### Aspiration Windows
 
-At root, search starts with a narrow window around previous score:
+At the root, each iteration after the first starts with a narrow window (±20) around the previous score:
 
-- if score is outside window - re-search with wider bounds
-- otherwise accept result
+- if the score falls below the window, alpha is lowered and the root is re-searched
+- if the score rises above it, beta is raised and the root is re-searched (the proven move is searched first)
+- the window grows on every failure, up to a full window
+- otherwise the result is accepted
 
 This improves efficiency in stable positions.
 
@@ -911,26 +1010,35 @@ This improves efficiency in stable positions.
 
 Search terminates branches early if:
 
-- 3-fold repetition is detected (via Zobrist history)
-- 50-move rule is reached
+- a position repeats **inside the search tree** (a single repetition is treated as a draw)
+- a position from before the root occurs for the third time (three-fold repetition)
+- the 50-move rule is reached (a checkmate delivered on that move still counts)
 
-### Mate Handling
+The repetition scan only looks back as far as the halfmove clock allows, stays inside the stored history, and does not cross null moves.
 
-Mate scores are stored as large bounded values.
+Because of this, the en passant square is only recorded when a capture is actually possible (see Board), otherwise identical positions would hash differently and repetitions would be missed.
 
-They are adjusted by `board.ply` so that faster mates are preferred.
+### Mate and Tablebase Scores
+
+Mate scores are stored as large bounded values and adjusted by `board.ply` so that faster mates are preferred. Tablebase wins and losses use a slightly lower base value, also adjusted by ply.
+
+Scores are converted to root-relative form for output: `score mate N` for forced mates, `score cp N` otherwise.
+
+On timed searches the engine stops deepening once a mate has been proven and the search depth has passed its length.
 
 ### Time Management Integration
 
 Search is time-controlled via:
 
-- `allocatedTimeMs`
+- `allocatedTimeMs` (hard limit) and a separate soft limit
 - `stopSearch` flag
-- periodic time checks (every \~2048 nodes)
+- periodic time checks (every ~2048 nodes)
 - adaptive soft deadline based on search instability
-- hard deadline to prevent excessive time usage
 
-Search predicts the duration of the next iteration using observed iteration growth and avoids starting an iteration that is unlikely to finish within the remaining budget.
+The time manager supplies a nominal time for the move. Search derives two deadlines from it:
+
+- **hard deadline**: the search stops immediately when reached. In clock-based play it is up to 3x the nominal time, capped at a quarter of the remaining clock. For `go movetime` it is the requested time minus a small safety margin.
+- **soft deadline**: no new iteration is started once it is reached. It starts at the nominal time and is scaled between about 75% (stable) and 170% (unstable) after each iteration. For `go movetime` it equals the hard deadline.
 
 Search instability is measured using:
 
@@ -940,7 +1048,9 @@ Search instability is measured using:
 
 Unstable positions are allowed more time, while stable positions can stop earlier.
 
-Pondering mode disables time cutoff checks.
+Before starting an iteration, search predicts its duration from a smoothed growth factor (iterations shorter than 2 ms are ignored) and skips it if a fraction of the predicted cost would no longer fit before the soft deadline. Because partial iterations are usable, fixed `movetime` searches keep going until the deadline.
+
+Pondering mode disables time cutoff checks. The stop flag is re-armed by `Search::set_time_control()`, which the UCI thread calls after the previous search was joined, so a `stop` arriving right after `go` is never lost.
 
 ### Iterative Deepening
 
@@ -955,9 +1065,7 @@ depth 3 → refinement
 
 Each iteration improves move ordering for the next one.
 
-Iteration durations are monitored to estimate the cost of the next iteration. This helps the engine avoid starting a search iteration that is unlikely to complete before its deadline.
-
-The best move from the last completed iteration is preserved if search stops during a deeper iteration.
+After every completed iteration the engine prints a UCI `info` line with depth, score, time, nodes, nodes per second and the principal variation (built from the transposition table and validated move by move).
 
 ### Root Search
 
@@ -968,34 +1076,23 @@ search_root()
 Handles:
 
 - full move list generation
-- ordering using TT move
+- ordering with the previous iteration's best move first (the root is never stored in the TT)
+- PVS: first move with a full window, others with a null window and re-search
 - evaluating each root move via negamax
-- extracting ponder move from TT
+
+A **partially completed iteration** is used when search is stopped mid-iteration, but only if it found a move that genuinely beat the window, or if an earlier aspiration pass already proved a move. Otherwise the previous iteration's result is kept.
 
 Root move information is also used by time management to estimate position complexity.
 
-### History Heuristic
-
-Quiet moves that cause beta cutoffs are rewarded:
-
-- scaled by depth²
-- normalized to prevent overflow
-- stored per from-to square pair
-
-This improves long-term move ordering quality.
-
-### Killer Moves
-
-Two killer moves are stored per ply:
-
-- non-capture moves that cause beta cutoffs
-- prioritized in future searches at same depth
-
 ### Future Improvements
 
+- static exchange evaluation (SEE) for capture ordering and pruning
+- quiet promotions in quiescence search
+- configurable hash size (`Hash` option), entry aging and prefetching
+- staged move generation
+- tuning of pruning and reduction margins
 - singular extensions
 - razoring
-- improved SEE-based pruning
 - SMP parallel search
 - neural evaluation integration
 
@@ -1021,6 +1118,7 @@ Stores:
 - increment for both sides (`winc / binc`)
 - fixed move time (`movetime`)
 - moves remaining until the next time control (`movestogo`)
+- whether the search is infinite (`infinite`), set by `go infinite` or a bare `go`
 
 ### Time Allocation
 
@@ -1078,10 +1176,10 @@ Fixed `movetime` searches are not adjusted by this function.
 
 ### Search Time Management
 
-Search dynamically manages its allocated time using two deadlines:
+The time allocated by this module is the **nominal** time for the move. Search dynamically manages it using two deadlines:
 
-- **soft deadline** – determines when the engine should normally stop searching
-- **hard deadline** – prevents search from exceeding its allocated time
+- **soft deadline** – no new iteration is started after it. It starts at the nominal time and is scaled between about 75% and 170% of it
+- **hard deadline** – the search stops immediately. In clock-based play it is up to 3x the nominal time, capped at a quarter of the remaining clock
 
 The soft deadline is adjusted according to search instability:
 
@@ -1091,23 +1189,23 @@ The soft deadline is adjusted according to search instability:
 
 Unstable searches can use a larger portion of their allocated time. Stable searches can stop earlier.
 
-Fixed `movetime` searches use a soft deadline close to the hard deadline.
+Fixed `movetime` searches use the requested time minus a small safety margin for both deadlines, since a partially completed iteration can still be used.
 
 ### Iteration Time Prediction
 
 Search monitors the duration of completed iterations and estimates the time required for the next one.
 
-The prediction uses a smoothed growth factor based on previous iteration durations.
+The prediction uses a smoothed growth factor based on previous iteration durations. Iterations shorter than 2 ms are ignored because their ratios are too noisy.
 
-Before starting another iteration, search checks whether the predicted duration, including a safety margin, fits within the remaining time budget.
+Before starting another iteration, search checks whether a fraction of the predicted duration still fits before the soft deadline. Fixed `movetime` searches always start the next iteration until the deadline.
 
-This reduces the risk of spending time on an iteration that cannot finish before the deadline.
+This avoids spending time on an iteration that is unlikely to produce a useful result.
 
 ### Pondering Integration
 
 When pondering, normal time cutoffs are disabled.
 
-When a `ponderhit` command is received, time management recalculates the available budget using the current clock information and position complexity.
+When a `ponderhit` command is received, time management recalculates the available budget using the current clock information and position complexity, and the budget clock restarts from that moment.
 
 ### Future Improvements
 

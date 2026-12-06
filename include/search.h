@@ -5,77 +5,83 @@
 #include "attacks.h"
 #include "eval.h"
 #include "timeman.h"
-#include <array>
 
 // Searches through all possible moves in a given position to find the best one.
 // Returns results for a set time / depth.
 
 // IMPLEMENTS:
-// Alpha-beta pruning negamax search
-// Move ordering
-// Transposition tables
-// Quiescence search with delta pruning
-// Principal variation search
-// Late move reductions
-// Check extensions
-// Reverse futility pruning
-// Null move pruning
-// Killer moves
-// History heuristics
-// Aspiration windows
-// Iterative deepening
-// Time management
-// Pondering
-// 50 move draw / stalemate / checkmate detection
+// Alpha-beta pruning negamax search with principal variation search
+// Iterative deepening with aspiration windows
+// Transposition table (2-way buckets, depth-preferred + always-replace)
+// Move ordering: TT move, MVV-LVA, killers, history (with malus)
+// Quiescence search with check evasions and delta pruning
+// Late move reductions, late move pruning, futility pruning
+// Reverse futility pruning, null move pruning
+// Internal iterative reduction, mate distance pruning
+// Check extensions (bounded by distance from the root)
+// Syzygy tablebase probing and opening book
+// Repetition, 50 move draw / stalemate / checkmate detection
+// Time management with separate soft and hard limits
+// Pondering, UCI info output with PV and mate scores
 
 namespace Search
 {
-    // Transposition table size
-    constexpr int TT_SIZE = 1 << 25;    // 2^25 = 33,554,432 entries = 512MB
+    constexpr int MAX_SEARCH_DEPTH = 64;
+
+    // Transposition table size (number of entries, must be a power of two).
+    // Entries are grouped into buckets of 2 adjacent slots in the same array,
+    // so this is also the total capacity: 2^25 entries * 16 bytes = 512MB.
+    constexpr int TT_SIZE = 1 << 25;
 
     enum TTFlag : U8
     {
-        TT_EXACT,
-        TT_ALPHA,
-        TT_BETA
+        TT_EXACT,               // score is exact
+        TT_ALPHA,               // score is an upper bound (fail low)
+        TT_BETA                 // score is a lower bound (fail high)
     };
 
-    struct TTEntry
+    struct TTEntry              // 16 bytes
     {
         U64 key = 0;            // Zobrist key of the position
         Move bestMove = 0;
-        S16 score = 0;          // Eval score
-        U8 flag = TT_EXACT;
-        S8 depth = -1;
+        S16 score = 0;          // Score relative to this node
+        U8 flag = TT_EXACT;     // holds a TTFlag
+        S8 depth = -1;          // search depth, 0 = quiescence, 100 = tablebase
     };
 
     struct SearchResult
     {
         Move bestMove;
-        Move ponderMove;        // Proposed best response for opponent
-        int score;
-        int depth;
+        Move ponderMove;        // Expected reply, taken from the PV (0 if none)
+        int score;              // From the side to move's perspective
+        int depth;              // Last depth that produced this result
     };
 
-    // quiescence search (used at depth = 0)
+    // quiescence search (used when depth reaches 0).
+    // Searches captures only, or all evasions when in check.
     int quiescence(
         Board &board,
         int alpha,
         int beta);
 
-    // negamax algorithm for looking through the move tree
+    // negamax algorithm for looking through the move tree.
+    // Returns a score from the side to move's perspective.
     int negamax(
         Board &board,
         int depth,
         int alpha,
         int beta);
 
-    // returns the best engine move in the position
-    SearchResult find_best_move(
+    // Runs a full search and returns the best move. Meant for the UCI loop:
+    // while pondering or in "go infinite", it will not return until
+    // stop / ponderhit arrives, as UCI requires.
+    SearchResult find_best_move_uci(
         Board &board,
-        int maxDepth = 64);
+        int maxDepth = MAX_SEARCH_DEPTH);
 
-    // how long in milliseconds until search is stopped
+    // sets the nominal thinking time in milliseconds (<= 0 means unlimited).
+    // The hard stop is derived from it: exactly this (minus a small margin)
+    // for "go movetime", or up to 3x for clock-based searches.
     void set_search_time(int ms);
 
     // lets the engine search during opponent's move
@@ -84,15 +90,21 @@ namespace Search
     // returns pondering state
     bool is_pondering();
 
-    // sets the time control to be used for determining search time
+    // sets the time control used for determining search time.
+    // Also re-arms the stop flag, so call it from the UCI thread after the
+    // previous search was joined and before the new search thread starts.
     void set_time_control(const TimeMan::TimeControl &tc);
 
     // returns set time control
     const TimeMan::TimeControl &get_time_control();
-    
-    // used when ponder move hits to seamlessly continue the search
+
+    // used when the ponder move hits: installs a real time budget that starts
+    // counting now, and lets the running search continue seamlessly
     void recompute_time(const Board &board);
 
-    // immediately stops searching
+    // asks the search to stop; it exits at its next periodic check
     void stop();
+
+    // clears TT, killers and history. Must not be called while searching.
+    void new_game();
 }

@@ -28,7 +28,7 @@ struct Board
     S8 ep;              // en-passant square or -1
     U8 halfmove;
 
-    // maximum reachable ply in one game - 512 moves (low estimate)
+    // maximum reachable ply in one game - 512 moves (conservative estimate)
     static constexpr U16 MAX_PLY = 1024;
     Undo undo_stack[MAX_PLY];
     U16 ply = 0;

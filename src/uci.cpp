@@ -18,7 +18,6 @@
 
 namespace UCI
 {
-    constexpr int MAX_DEPTH = 64;
 #ifdef SAHERATOR_EMBED_OPENING_BOOK
     static const std::string DEFAULT_BOOK_FILE = "<embedded>";
 #else
@@ -124,7 +123,7 @@ namespace UCI
     // searches for the best move
     static void search_worker(Board board, int depth)
     {
-        Search::SearchResult result = Search::find_best_move(board, depth);
+        Search::SearchResult result = Search::find_best_move_uci(board, depth);
 
         std::string output;
 
@@ -312,9 +311,9 @@ namespace UCI
     {
         TimeMan::TimeControl tc;
 
-        int depth = MAX_DEPTH;
+        int depth = Search::MAX_SEARCH_DEPTH;
         int perftDepth = -1;
-        bool ponder = false;
+        bool ponder = false, depthGiven = false;
 
         std::string token;
 
@@ -327,6 +326,7 @@ namespace UCI
             else if (token == "depth")
             {
                 iss >> depth;
+                depthGiven = true;
             }
             else if (token == "movetime")
             {
@@ -354,12 +354,16 @@ namespace UCI
             }
             else if (token == "infinite")
             {
-                tc.movetime = -1;
+                tc.infinite = true;
             }
             else if (token == "ponder")
             {
                 ponder = true;
             }
+        }
+
+        if (!depthGiven && tc.movetime <= 0 && tc.wtime <= 0 && tc.btime <= 0) {
+            tc.infinite = true;
         }
 
         // Stop old search cleanly
@@ -453,6 +457,7 @@ namespace UCI
             {
                 stop_search_thread();
                 board.init_from_fen(STARTFEN);
+                Search::new_game();
             }
 
             //--------------------------------------------------

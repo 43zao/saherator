@@ -254,6 +254,18 @@ bool Board::init_from_fen(const char *fen_cstr)
         ep = (S8)(r * 8 + f);
     }
 
+    if (ep != -1)
+    {
+        const bool whitePushed = (ep / 8 == 2);
+        const int pawnSq = whitePushed ? ep + 8 : ep - 8;
+        const int file = pawnSq & 7;
+        U64 adjacent = 0ULL;
+        if (file > 0) adjacent |= 1ULL << (pawnSq - 1);
+        if (file < 7) adjacent |= 1ULL << (pawnSq + 1);
+
+        if (!(adjacent & pieces[whitePushed ? B_P : W_P])) ep = -1;
+    }
+
     // halfmove
     if (half_field.empty())
         halfmove = 0;
@@ -413,7 +425,7 @@ bool Board::make_move(U32 mv)
     undo_stack[ply++] = u;
 
     // halfmove clock
-    if (piece == W_P || piece == B_P || captured != EMPTY)
+    if (piece == W_P || piece == B_P || captured != EMPTY || (flags & MF_PROMO))
         halfmove = 0;
     else
         halfmove++;
@@ -423,7 +435,7 @@ bool Board::make_move(U32 mv)
         fullmove++;
 
     // remove captured piece
-    if (captured != EMPTY && to >= 0 && to < 64)
+    if (captured != EMPTY && !(flags & MF_EP) && to >= 0 && to < 64)
     {
         clear_bit(pieces[captured], to);
         piece_at[to] = EMPTY;
@@ -550,10 +562,19 @@ bool Board::make_move(U32 mv)
     }
     zobrist ^= zobCastling[castling];
 
-    // update en-passant
+    // only record en passant if an enemy pawn can capture
     if (ep >= 0 && ep < 64) zobrist ^= zobEp[ep];
     ep = -1;
-    if (flags & MF_PAWN2) ep = (us == WHITE) ? from + 8 : from - 8;
+    if (flags & MF_PAWN2)
+    {
+        const int file = to & 7;
+        U64 adjacent = 0ULL;
+        if (file > 0) adjacent |= 1ULL << (to - 1);
+        if (file < 7) adjacent |= 1ULL << (to + 1);
+
+        if (adjacent & pieces[us == WHITE ? B_P : W_P])
+            ep = (us == WHITE) ? from + 8 : from - 8;
+    }
     if (ep >= 0 && ep < 64) zobrist ^= zobEp[ep];
 
     // change side
@@ -571,16 +592,17 @@ void Board::unmake_move()
     Undo &u = undo_stack[--ply];
     U32 mv = u.move;
 
-    Color us = stm;     // side that just moved
+    // stm is currently the side that did NOT make the move being undone
+    const Color opponent = stm;
 
     // restore meta
     castling = u.castling;
     ep = u.ep;
     halfmove = u.halfmove;
     zobrist = u.zobrist;
-    stm = opposite(stm);
+    stm = opposite(stm);    // stm is now the side that made the move
 
-    if (us == BLACK) fullmove--;
+    if (stm == BLACK) fullmove--;
 
     int from = move_from(mv);
     int to = move_to(mv);
@@ -613,8 +635,9 @@ void Board::unmake_move()
     // restore captured piece
     if (captured != EMPTY)
     {
+        // for en passant the captured pawn sits behind the target square
         int cap_sq = (flags & MF_EP)
-                         ? ((us == WHITE) ? to + 8 : to - 8)
+                         ? ((opponent == WHITE) ? to + 8 : to - 8)
                          : to;
 
         set_bit(pieces[captured], cap_sq);
