@@ -90,9 +90,10 @@ namespace Search
     static std::atomic<bool> pondering = false;
     static TimeMan::TimeControl currentTC;
 
-    static std::array<TTEntry, TT_SIZE> transpositionTable;
-    static_assert(TT_SIZE >= 2 && (TT_SIZE & (TT_SIZE - 1)) == 0,
-                  "TT_SIZE must be a power of two");
+    // Transposition table.
+    static_assert(sizeof(TTEntry) == 16, "Unexpected TTEntry size");
+    static std::vector<TTEntry> transpositionTable;
+    static size_t TT_SIZE = 0;  // total number of entries (always a power of two)
 
     static Move killerMoves[Board::MAX_PLY][2];
     static int historyTable[2][64][64];
@@ -132,6 +133,35 @@ namespace Search
     //--------------------------------------------------
     // Slot 0 is depth-preferred, slot 1 is always-replace. A displaced slot-0
     // entry is demoted to slot 1 instead of being thrown away.
+
+    void clear_tt()
+    {
+        std::fill(transpositionTable.begin(),
+                transpositionTable.end(),
+                TTEntry{});
+    }
+
+    void resize_tt(int hashSizeMB)
+    {
+        hashSizeMB = std::clamp(hashSizeMB, MIN_HASH_SIZE, MAX_HASH_SIZE);
+
+        const std::size_t bytes = static_cast<std::size_t>(hashSizeMB) * 1024 * 1024;
+        const std::size_t maxEntries = bytes / sizeof(TTEntry);
+
+        // Calculate the largest power-of-two bucket count that fits.
+        // Each bucket contains exactly two adjacent entries.
+        std::size_t bucketCount = 1;
+
+        while (bucketCount <= (maxEntries / 4)) bucketCount <<= 1;
+
+        const std::size_t newSize = bucketCount * 2;
+
+        // Replace the old table with the new one.
+        std::vector<TTEntry> newTable(newSize);
+        transpositionTable.swap(newTable);
+
+        TT_SIZE = newSize;
+    }
 
     static inline std::size_t tt_bucket(U64 key)
     {
@@ -191,7 +221,7 @@ namespace Search
     // Called on "ucinewgame".
     void new_game()
     {
-        for (auto &e : transpositionTable) e = TTEntry{};
+        clear_tt();
         std::memset(killerMoves, 0, sizeof(killerMoves));
         std::memset(historyTable, 0, sizeof(historyTable));
     }

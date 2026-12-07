@@ -22,7 +22,7 @@ Challenge it at: https://lichess.org/@/saherator
 - Internal iterative reduction and mate distance pruning
 - Check extensions, bounded by distance from the root
 - Quiescence search with check evasions and delta pruning
-- Transposition table with 2-way buckets
+- Dynamically allocated transposition table with 2-way buckets
 - Aspiration windows
 - Positional evaluation:
   - material
@@ -71,11 +71,11 @@ For the file format, runtime configuration, and supported UCI options, see [Open
 
 ## Roadmap
 
+- Standardized namespaces (board, movegen, attacks...)
 - Multithreading options for search
 - Static exchange evaluation (SEE)
 - Quiet promotions in quiescence
-- Transposition table upgrades (configurable hash size (Hash option), entry aging)
-- Standardized namespaces (board, movegen, attacks...)
+- Transposition table entry aging
 - Tuning of pruning and reduction margins (SPRT)
 - Recapture, passed pawn extensions
 - Aspiration window tuning

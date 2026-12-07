@@ -1,4 +1,4 @@
-# saherator-1.0
+# saherator-1.2
 
 ## Utils (`utils.h`)
 
@@ -319,6 +319,7 @@ Currently implemented commands:
 The engine also supports the following UCI options:
 
 - `Ponder` (`check`, default `true`) advertises pondering support.
+- `Hash` (`spin`, default `16`, range `4–512`) sets the transposition table size in megabytes.
 - `OwnBook` (`check`, default `true`) enables or disables opening-book moves.
 - `BookFile` (`string`) selects a Polyglot `.bin` file. The default is `<embedded>` in the default build and `opening-book/komodo.bin` when embedding is disabled.
 - `SyzygyPath` (`string`) selects one or more directories containing Syzygy `.rtbw` and `.rtbz` files. Its default resolves to `<project-root>/tablebases/syzygy-3-5`, independent of the engine's working directory.
@@ -326,11 +327,14 @@ The engine also supports the following UCI options:
 Examples sent by a UCI GUI:
 
 ```
+setoption name Hash value 256
 setoption name OwnBook value false
 setoption name OwnBook value true
 setoption name BookFile value /path/to/my-book.bin
 setoption name SyzygyPath value /path/to/syzygy
 ```
+
+The transposition table is allocated dynamically at startup using the default hash size. Changing `Hash` stops an active search, resizes the table and clears its previous contents. If the requested allocation fails, the previous table is retained.
 
 Use `setoption name BookFile value <empty>` to unload the current book. In an embedded build, `setoption name BookFile value <embedded>` selects the compiled-in book again. A relative file path is tried from the current working directory, its parent directory, and the project source directory. If the book cannot be loaded, the engine continues with normal search and reports a load error when `BookFile` is changed through UCI.
 
@@ -481,6 +485,7 @@ At startup, the UCI loop initializes the engine's required subsystems:
 
 - move generation tables
 - attack and between-square tables
+- transposition table allocation (default 16 MB)
 - evaluation data
 - opening book
 - Syzygy tablebases
@@ -887,7 +892,11 @@ Known limitation: quiet promotions are not searched because `generate_captures()
 
 ### Transposition Table
 
-Fixed-size hash table indexed by Zobrist key. The size is set at compile time by `TT_SIZE` (2^25 entries of 16 bytes, i.e. 512 MB). There is currently no `Hash` UCI option.
+Dynamically allocated hash table indexed by the position's Zobrist key.
+
+The table is allocated at startup and its size can be configured through the `Hash` UCI option.
+
+Supported sizes range from **4 MB to 512 MB**, with a default of **16 MB**.
 
 Each entry stores:
 
@@ -897,14 +906,22 @@ Each entry stores:
 - node flag (exact / upper bound / lower bound)
 - search depth (8-bit)
 
-Entries are grouped into **buckets of two adjacent slots** inside the same array, so the total capacity equals `TT_SIZE`.
+Entries are grouped into **buckets of two adjacent slots** inside the same array.
+
+The total number of entries depends on the allocated memory and the size of `TTEntry`. The number of buckets is rounded down to a power of two, allowing fast indexing through a bitmask.
+
+Replacement strategy:
 
 - slot 0 is depth-preferred
 - slot 1 is always-replace
 - when a new position displaces slot 0, the old entry is demoted to slot 1
 - a shallower result never overwrites a deeper result for the same position
 
-Mate and tablebase scores are stored relative to the node (adjusted by ply) and converted back when read. Tablebase hits are stored at a very high depth so they are reused instead of being probed again.
+The table is resized through `Search::resize_tt()`. Resizing allocates a new table and replaces the previous allocation. Existing entries are discarded when the table is resized.
+
+`Search::clear_tt()` clears all entries without changing the allocated size.
+
+`Search::new_game()` clears the transposition table, killer moves and history. It is called on `ucinewgame`.
 
 Used for:
 
@@ -912,7 +929,7 @@ Used for:
 - move ordering
 - extracting the principal variation and ponder move
 
-`Search::new_game()` clears the table, killers and history. It is called on `ucinewgame`.
+Mate and tablebase scores are stored relative to the node (adjusted by ply) and converted back when read. Tablebase hits are stored at a very high depth so they are reused instead of being probed again.
 
 ### Move Ordering
 
@@ -1088,7 +1105,7 @@ Root move information is also used by time management to estimate position compl
 
 - static exchange evaluation (SEE) for capture ordering and pruning
 - quiet promotions in quiescence search
-- configurable hash size (`Hash` option), entry aging and prefetching
+- transposition table entry aging and prefetching
 - staged move generation
 - tuning of pruning and reduction margins
 - singular extensions

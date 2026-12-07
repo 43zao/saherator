@@ -15,6 +15,7 @@
 #include <mutex>
 #include <cctype>
 #include <filesystem>
+#include <new>
 
 namespace UCI
 {
@@ -37,6 +38,7 @@ namespace UCI
 
     static std::thread searchThread;
     static std::mutex coutMutex;
+    static bool ponderEnabled = true;
     static std::string bookFile = DEFAULT_BOOK_FILE;
     static bool ownBook = true;
     static std::string syzygyPath = DEFAULT_SYZYGY_PATH;
@@ -192,6 +194,68 @@ namespace UCI
         }
 
         const std::string optionId = lowercase(trim(optionName));
+
+        if (optionId == "ponder")
+        {
+            const std::string setting = lowercase(value);
+            if (!hasValue || (setting != "true" && setting != "false"))
+            {
+                uci_print("info string Ponder expects true or false");
+                return;
+            }
+
+            stop_search_thread();
+            ponderEnabled = setting == "true";
+            uci_print("info string Ponder set to " + setting);
+            return;
+        }
+
+        if (optionId == "hash")
+        {
+            if (!hasValue)
+            {
+                uci_print("info string Hash expects a value between 4 and 512 MB");
+                return;
+            }
+
+            int hashSize;
+            try
+            {
+                size_t parsedChars = 0;
+                hashSize = std::stoi(value, &parsedChars);
+
+                if (parsedChars != value.size())
+                {
+                    uci_print("info string Hash expects an integer value");
+                    return;
+                }
+            }
+            catch (...)
+            {
+                uci_print("info string Hash expects an integer value");
+                return;
+            }
+
+            if (hashSize < Search::MIN_HASH_SIZE || hashSize > Search::MAX_HASH_SIZE)
+            {
+                uci_print("info string Hash must be between 4 and 512 MB");
+                return;
+            }
+
+            stop_search_thread();
+
+            try
+            {
+                Search::resize_tt(hashSize);
+                uci_print("info string Hash set to " + std::to_string(hashSize) + " MB");
+            }
+            catch (const std::bad_alloc &)
+            {
+                uci_print("info string failed to allocate Hash; previous size retained");
+            }
+
+            return;
+        }
 
         if (optionId == "ownbook")
         {
@@ -358,7 +422,7 @@ namespace UCI
             }
             else if (token == "ponder")
             {
-                ponder = true;
+                ponder = ponderEnabled;
             }
         }
 
@@ -399,6 +463,7 @@ namespace UCI
         // IMPORTANT: initializes all data structures
         init_movegen();
         init_between_tables();
+        Search::resize_tt(Search::DEFAULT_HASH_SIZE);
         Eval::init_eval();
         OpeningBook::initialize(bookFile);
         OpeningBook::set_enabled(ownBook);
@@ -425,6 +490,8 @@ namespace UCI
                 uci_print("id name saherator");
                 uci_print("id author 43zao");
                 uci_print("option name Ponder type check default true");
+                uci_print("option name Hash type spin default " + 
+                    std::to_string(Search::DEFAULT_HASH_SIZE) + " min 4 max 512");
                 uci_print("option name OwnBook type check default true");
                 uci_print("option name BookFile type string default " + DEFAULT_BOOK_FILE);
                 uci_print("option name SyzygyPath type string default " + DEFAULT_SYZYGY_PATH);

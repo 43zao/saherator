@@ -10,7 +10,7 @@
 // CURRENTLY SUPPORTED COMMANDS:
 // uci
 // isready
-// setoption (ownbook / bookfile / syzygypath)
+// setoption (ponder / hash / ownbook / bookfile / syzygypath)
 // ucinewgame
 // position (startpos / fen ...) (moves ...)
 // go (perft / depth / movetime / time control / movestogo / infinite / ponder)

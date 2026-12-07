@@ -28,10 +28,10 @@ namespace Search
 {
     constexpr int MAX_SEARCH_DEPTH = 64;
 
-    // Transposition table size (number of entries, must be a power of two).
-    // Entries are grouped into buckets of 2 adjacent slots in the same array,
-    // so this is also the total capacity: 2^25 entries * 16 bytes = 512MB.
-    constexpr int TT_SIZE = 1 << 25;
+    // Default transposition table size in MB.
+    constexpr int DEFAULT_HASH_SIZE = 16;
+    constexpr int MIN_HASH_SIZE = 4;
+    constexpr int MAX_HASH_SIZE = 512;
 
     enum TTFlag : U8
     {
@@ -56,6 +56,12 @@ namespace Search
         int score;              // From the side to move's perspective
         int depth;              // Last depth that produced this result
     };
+
+    // Clears all transposition table entries.
+    void clear_tt();
+
+    // Resizes the transposition table to the requested size in MB.
+    void resize_tt(int hashSizeMB);
 
     // quiescence search (used when depth reaches 0).
     // Searches captures only, or all evasions when in check.

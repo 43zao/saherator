@@ -22,6 +22,7 @@
 
 // init_movegen();
 // init_between_tables();
+// Search::resize_tt(Search::DEFAULT_HASH_SIZE);
 // Eval::init_eval();
 // OpeningBook::initialize(bookFile);
 // OpeningBook::set_enabled(ownBook);
