@@ -10,19 +10,20 @@
 // Connected pawn and pawn phalanx bonuses
 // Passed pawn bonuses, including support and clear promotion paths
 // Piece mobility (knights, bishops, rooks and queens)
-// Knight and bishop outposts
+// Knight and bishop outposts that no enemy pawn can challenge
 // Rooks on open and semi-open files
 // Rooks on the seventh rank
 // Bishop pair bonus
 // King safety: pawn shelter and attacks against the king zone
+// Insufficient-material draws (bare kings, or a lone minor piece)
+// Opposite-coloured bishop endings (endgame score halved)
+// Fifty-move clock scaling of the score
 // Side-to-move tempo bonus
 
 // Evaluation is returned from the side-to-move perspective:
 // positive = favorable for the side to move.
 
-// INITIALIZATION:
-// init_movegen() must be called before init_eval().
-// init_eval() must be called before evaluate().
+// init_movegen() and init_eval() must both be called before evaluate().
 
 namespace Eval
 {
@@ -47,7 +48,6 @@ namespace Eval
     // PIECE-SQUARE TABLES
     //-----------------------------------------
 
-    // Indexed by piece ID (12) and square (64).
     // Generated during init_eval().
 
     extern int mgTable[12][64];

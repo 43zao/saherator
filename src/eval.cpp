@@ -355,6 +355,14 @@ namespace Eval
                         eg += sign * 8;
                     }
 
+                    // A passer blockaded by an enemy piece is much less dangerous.
+                    const int stopSq = color == WHITE ? sq + 8 : sq - 8;
+                    if (stopSq >= 0 && stopSq < 64 &&
+                        (board.occ[enemy] & square_bb(stopSq)))
+                    {
+                        mg -= sign * (passedPawnBonusMg[relativeRank] / 4);
+                        eg -= sign * (passedPawnBonusEg[relativeRank] / 4);
+                    }
                 }
             }
         }
@@ -374,6 +382,7 @@ namespace Eval
             const int sign = color == WHITE ? 1 : -1;
             const int offset = color == WHITE ? 0 : 6;
             const int enemy = color ^ 1;
+            const U64 enemyPawns = board.pieces[enemy == WHITE ? W_P : B_P];
 
             for (int type = 1; type <= 4; ++type)
             {
@@ -381,20 +390,27 @@ namespace Eval
                 while (pieces)
                 {
                     const int sq = pop_lsb(pieces);
-                    const int mobility = bit_count(info[color].attacks[sq] & ~board.occ[color]);
+                    // Safe mobility: squares attacked by enemy pawns do not count.
+                    const int mobility = bit_count(info[color].attacks[sq] &
+                                                   ~board.occ[color] &
+                                                   ~info[enemy].pawnAttacks);
 
                     mg += sign * mobility * mgMobility[type];
                     eg += sign * mobility * egMobility[type];
 
                     // Knight and bishop outposts: advanced, pawn-protected, and
-                    // not challengeable by an enemy pawn.
+                    // impossible to challenge by an enemy pawn now or later.
                     if (type == 1 || type == 2)
                     {
                         const int rank = sq >> 3;
                         const int relativeRank = color == WHITE ? rank : 7 - rank;
                         const bool supported = (info[color].pawnAttacks & square_bb(sq)) != 0;
-                        if (relativeRank >= 3 && relativeRank <= 5 && supported &&
-                            !(info[enemy].pawnAttacks & square_bb(sq)))
+                        // passedMask holds every square ahead of the piece on its own
+                        // and both adjacent files. Enemy pawns on the adjacent files in
+                        // there can still advance and attack this square.
+                        const bool pawnSafe =
+                            !(enemyPawns & passedMask[color][sq] & ~file_mask(sq & 7));
+                        if (relativeRank >= 3 && relativeRank <= 5 && supported && pawnSafe)
                         {
                             mg += sign * (type == 1 ? 20 : 15);
                             eg += sign * (type == 1 ? 14 : 11);
@@ -461,6 +477,31 @@ namespace Eval
                 eg += sign * 38;
             }
         }
+    }
+
+    // Each side has exactly one bishop, on opposite-coloured squares, and there
+    // are no knights, rooks or queens. Such endings are notoriously drawish.
+    inline bool is_opposite_bishop_ending(const Board &board)
+    {
+        static constexpr U64 DARK_SQUARES = 0xAA55AA55AA55AA55ULL;
+
+        const U64 others =
+            board.pieces[W_N] | board.pieces[B_N] |
+            board.pieces[W_R] | board.pieces[B_R] |
+            board.pieces[W_Q] | board.pieces[B_Q];
+
+        if (others) return false;
+
+        const U64 whiteBishops = board.pieces[W_B];
+        const U64 blackBishops = board.pieces[B_B];
+
+        if (bit_count(whiteBishops) != 1 || bit_count(blackBishops) != 1)
+            return false;
+
+        const bool whiteOnDark = (whiteBishops & DARK_SQUARES) != 0;
+        const bool blackOnDark = (blackBishops & DARK_SQUARES) != 0;
+
+        return whiteOnDark != blackOnDark;
     }
 
     //-----------------------------------------
@@ -633,6 +674,9 @@ namespace Eval
         evaluate_piece_activity(board, info, mg, eg);
         evaluate_rooks_and_bishops(board, mg, eg);
 
+        // Opposite-coloured bishop endings: halve the endgame score.
+        if (is_opposite_bishop_ending(board)) eg /= 2;
+
         // King safety is a middlegame feature. The score combines pawn shelter
         // with actual enemy attacks into the king zone, rather than Manhattan
         // distance to arbitrary enemy pieces.
@@ -640,7 +684,14 @@ namespace Eval
         mg -= king_safety_score(board, info, BLACK);
 
         // A small tempo bonus is useful in a side-to-move negamax evaluator.
-        const int score = (mg * phase + eg * (MAX_PHASE - phase)) / MAX_PHASE;
+        int score = (mg * phase + eg * (MAX_PHASE - phase)) / MAX_PHASE;
+
+        // Fifty-move rule: the closer the clock is to 100, the less any
+        // advantage is worth, which pushes the search toward progress
+        // (pawn moves, captures) instead of shuffling into a draw.
+        const int clock = board.halfmove < 100 ? board.halfmove : 100;
+        score = score * (200 - clock) / 200;
+
         constexpr int TEMPO = 8;
         return (board.stm == WHITE ? score : -score) + TEMPO;
     }

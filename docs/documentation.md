@@ -652,7 +652,7 @@ Pawn evaluation includes:
 #### Doubled pawns
 
 Penalizes multiple pawns on the same file.
-Stronger penalty in middlegame, weaker in endgame.
+Stronger penalty in endgame, weaker in middlegame.
 
 #### Isolated pawns
 
@@ -661,8 +661,7 @@ Penalty is applied per pawn.
 
 #### Connected pawns
 
-Rewards pawns that support or are supported by other friendly pawns.
-Includes bonuses for connected pawn formations and phalanxes.
+Rewards pawns that are defended by another friendly pawn, and pawns standing side by side (phalanx).
 
 #### Passed pawns
 
@@ -671,7 +670,8 @@ Bonus increases as the pawn advances:
 
 * small early bonus
 * very large bonus near promotion
-* additional consideration for pawn support and a clear promotion path
+* additional bonus for pawn support and for a clear path to promotion
+* reduced by a quarter when the square in front of the pawn is occupied by an enemy piece (a blockade)
 
 ### Pawn Masks
 
@@ -688,17 +688,18 @@ This avoids recomputing pawn structure dynamically during evaluation.
 Knights, bishops, rooks and queens receive bonuses based on the number of available squares they attack.
 
 * friendly occupied squares are excluded
+* squares attacked by enemy pawns are excluded (safe mobility)
 * greater mobility generally receives a higher bonus
 
 This rewards active piece placement and control of the board.
 
 ### Piece Outposts
 
-Knights and bishops are rewarded for occupying advanced outpost squares.
+Knights and bishops are rewarded for occupying advanced outpost squares (4th to 6th rank from their side).
 An outpost must:
 
 * be supported by a friendly pawn
-* be protected against enemy pawn challenges
+* be impossible to challenge by an enemy pawn, now or later: no enemy pawn may stand on an adjacent file ahead of the piece
 
 This rewards stable, advanced minor-piece positions.
 
@@ -728,18 +729,33 @@ If a side has two bishops:
 
 This reflects long-term diagonal dominance.
 
-### King Safety
+### Endgame Scaling
+
+Two adjustments reduce the value of advantages that are unlikely to convert:
+
+#### Opposite-colored bishop endings
+
+When each side has exactly one bishop, the bishops stand on opposite-colored squares, and there are no knights, rooks or queens, the endgame score is halved.
+These positions are notoriously drawish even with extra pawns.
+
+#### Fifty-move rule
+
+The final score is scaled by `(200 - halfmove) / 200`, with the halfmove clock capped at 100. The closer the game is to a fifty-move draw, the less any advantage is worth.
+This pushes the search toward progress (pawn moves, captures) instead of shuffling.
+
+This scaling is not part of the position hash, so a transposition table entry reached with a different clock value can be slightly off. This is a deliberate trade-off.
+
+### King Safety (middlegame score only)
 
 King safety is evaluated using two components:
 
 #### Pawn shield
 
-Evaluates friendly pawn protection in front of the king.
-Result:
+Evaluates friendly pawns directly in front of the king (and its two neighboring files):
 
-* no pawns - heavier penalty
-* partial pawn shield - moderate penalty
-* sufficient pawn protection - reduced penalty
+* a pawn one rank ahead gives a bonus, a missing one gives a small penalty
+* a pawn two ranks ahead gives a smaller extra bonus
+* only counted while the opponent still has a queen
 
 #### Enemy attack pressure
 
@@ -757,14 +773,15 @@ The evaluation runs in the following order:
 
 1. Piece loop (material + PSQT + phase)
 2. Attack-map construction
-3. Pawn structure evaluation
-4. Passed pawn evaluation
-5. Piece mobility and outpost evaluation
-6. Rook file and rank bonuses
-7. Bishop pair bonus
+3. Pawn structure evaluation (including passed pawns)
+4. Piece mobility and outpost evaluation
+5. Rook file and rank bonuses
+6. Bishop pair bonus
+7. Opposite-colored bishop scaling (endgame score)
 8. King safety
 9. Final tapered blend
-10. Side-to-move adjustment and tempo bonus
+10. Fifty-move clock scaling
+11. Side-to-move adjustment and tempo bonus
 
 ### Side to Move Adjustment
 
@@ -787,6 +804,8 @@ Potential upgrades include:
 * more advanced pawn structure evaluation
 * further king safety improvements
 * evaluation parameter tuning (Texel tuning)
+
+* note: a static insufficient-material draw rule (bare kings or a lone minor piece) was tried and measured about -10 Elo in SPRT, so it was removed.
 
 ---
 
