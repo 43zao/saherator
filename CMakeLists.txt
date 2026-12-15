@@ -34,6 +34,17 @@ target_include_directories(Saherator PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fathom"
 )
 
+# Syzygy probing is opt-in for release builds. When enabled, the engine's
+# default UCI path points at this checkout's tablebase directory.
+option(SAHERATOR_ENABLE_SYZYGY
+    "Enable Syzygy tablebase probing"
+    OFF
+)
+
+if(SAHERATOR_ENABLE_SYZYGY)
+    target_compile_definitions(Saherator PRIVATE SAHERATOR_ENABLE_SYZYGY=1)
+endif()
+
 # Optionally embed a Polyglot opening book.
 option(SAHERATOR_EMBED_OPENING_BOOK
     "Embed a Polyglot opening book in the executable"

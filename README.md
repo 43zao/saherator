@@ -46,7 +46,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
 ```
 
-By default, CMake embeds `opening-book/komodo.bin` into the executable. The `.bin` file is needed when building, but does not need to accompany the finished executable. Syzygy tablebase files remain external; the default `SyzygyPath` resolves to `<project-root>/tablebases/syzygy-3-5`, independent of the engine's working directory. Use the UCI `SyzygyPath` option to choose another directory. You can select a different opening book from your UCI GUI with `BookFile`, or disable book moves with `OwnBook`:
+By default, CMake embeds `opening-book/komodo.bin` into the executable. The `.bin` file is needed when building, but does not need to accompany the finished executable. Syzygy probing is off by default. Build with `-DSAHERATOR_ENABLE_SYZYGY=ON` to enable it; its default `SyzygyPath` then resolves to `<project-root>/tablebases/syzygy-3-5`. Syzygy files remain external. Use the UCI `SyzygyPath` option to choose another directory. You can select a different opening book from your UCI GUI with `BookFile`, or disable book moves with `OwnBook`:
 
 ```text
 setoption name BookFile value /path/to/my-book.bin

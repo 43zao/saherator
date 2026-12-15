@@ -24,6 +24,7 @@ namespace UCI
 #else
     static const std::string DEFAULT_BOOK_FILE = "opening-book/komodo.bin";
 #endif
+#ifdef SAHERATOR_ENABLE_SYZYGY
     static const std::string DEFAULT_SYZYGY_PATH = []
     {
         // resolve the default from the project source location
@@ -35,6 +36,11 @@ namespace UCI
         }
         return std::string("tablebases/syzygy-3-5");
     }();
+#else
+    static const std::string DEFAULT_SYZYGY_PATH = "";
+#endif
+    static const std::string DEFAULT_SYZYGY_OPTION_VALUE =
+        DEFAULT_SYZYGY_PATH.empty() ? "<empty>" : DEFAULT_SYZYGY_PATH;
 
     static std::thread searchThread;
     static std::mutex coutMutex;
@@ -494,7 +500,7 @@ namespace UCI
                     std::to_string(Search::DEFAULT_HASH_SIZE) + " min 4 max 512");
                 uci_print("option name OwnBook type check default true");
                 uci_print("option name BookFile type string default " + DEFAULT_BOOK_FILE);
-                uci_print("option name SyzygyPath type string default " + DEFAULT_SYZYGY_PATH);
+                uci_print("option name SyzygyPath type string default " + DEFAULT_SYZYGY_OPTION_VALUE);
                 uci_print("uciok");
             }
 

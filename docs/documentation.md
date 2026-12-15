@@ -322,7 +322,7 @@ The engine also supports the following UCI options:
 - `Hash` (`spin`, default `16`, range `4–512`) sets the transposition table size in megabytes.
 - `OwnBook` (`check`, default `true`) enables or disables opening-book moves.
 - `BookFile` (`string`) selects a Polyglot `.bin` file. The default is `<embedded>` in the default build and `opening-book/komodo.bin` when embedding is disabled.
-- `SyzygyPath` (`string`) selects one or more directories containing Syzygy `.rtbw` and `.rtbz` files. Its default resolves to `<project-root>/tablebases/syzygy-3-5`, independent of the engine's working directory.
+- `SyzygyPath` (`string`) selects one or more directories containing Syzygy `.rtbw` and `.rtbz` files. Its default is empty; configure with `-DSAHERATOR_ENABLE_SYZYGY=ON` to default to `<project-root>/tablebases/syzygy-3-5`, independent of the engine's working directory.
 
 Examples sent by a UCI GUI:
 
@@ -569,7 +569,7 @@ cmake --build build-embedded --config Release
 
 ## Syzygy Endgame Tablebases
 
-Saherator uses the Fathom probe library to read external Syzygy tablebase files. Tablebase data is not embedded in the executable. The default path resolves to `<project-root>/tablebases/syzygy-3-5`, based on the project source location recorded at build time, so Cute Chess can launch the engine from its build directory or another working directory. If the executable is moved away from the source checkout, set `SyzygyPath` explicitly. The tablebase folder is ignored by Git because the complete 3–5-piece set is approximately 1 GB.
+Saherator uses the Fathom probe library to read external Syzygy tablebase files. Tablebase data is not embedded in the executable. Syzygy is off by default: configure with `-DSAHERATOR_ENABLE_SYZYGY=ON` to default to `<project-root>/tablebases/syzygy-3-5`, based on the project source location recorded at build time, so Cute Chess can launch the engine from its build directory or another working directory. If the executable is moved away from the source checkout, set `SyzygyPath` explicitly. The tablebase folder is ignored by Git because the complete 3–5-piece set is approximately 1 GB.
 
 Set the UCI option to the directory containing the `.rtbw` (WDL) and `.rtbz` (DTZ) files:
 
