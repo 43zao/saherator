@@ -47,8 +47,8 @@ jobs:
           msystem: MINGW64
           install: >-
             mingw-w64-x86_64-gcc
-            make
-            cmake
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
 
       - name: Configure CMake (Linux)
         if: runner.os == 'Linux'
@@ -64,7 +64,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: msys2 {0}
         run: |
-          cmake -S . -B build-release -G "MinGW Makefiles" \
+          cmake -S . -B build-release -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="${PWD}/dist" \
             -DCMAKE_EXE_LINKER_FLAGS="-static -static-libgcc -static-libstdc++" \
@@ -72,7 +72,13 @@ jobs:
             -DSAHERATOR_OPENING_BOOK_FILE="${PWD}/opening-book/komodo.bin" \
             -DSAHERATOR_NATIVE_OPTIMIZATION=OFF
 
-      - name: Build
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: cmake --build build-release --config Release --parallel
+
+      - name: Build (Windows GCC)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
         run: cmake --build build-release --config Release --parallel
 
       - name: Prepare release binary (Linux)
