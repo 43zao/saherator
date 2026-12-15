@@ -21,18 +21,18 @@ add_executable(Saherator ${SOURCES})
 # Fathom provides Syzygy tablebase probing.
 # Tablebase data stays external.
 target_sources(Saherator PRIVATE third_party/fathom/tbprobe.c)
-target_include_directories(Saherator PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fathom"
-)
 
-# Fathom requires C11 atomics.
 if(MSVC)
     set_source_files_properties(
         third_party/fathom/tbprobe.c
         PROPERTIES
-        COMPILE_OPTIONS "/std:c11"
+        COMPILE_OPTIONS "/std:c11;/experimental:c11atomics"
     )
 endif()
+
+target_include_directories(Saherator PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fathom"
+)
 
 # Optionally embed a Polyglot opening book.
 option(SAHERATOR_EMBED_OPENING_BOOK
