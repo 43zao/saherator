@@ -40,6 +40,16 @@ jobs:
             exit 1
           }
 
+      - name: Set up MinGW GCC (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: >-
+            mingw-w64-x86_64-gcc
+            make
+            cmake
+
       - name: Configure CMake (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -52,12 +62,14 @@ jobs:
 
       - name: Configure CMake (Windows)
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: msys2 {0}
         run: |
-          cmake -S . -B build-release -A x64 `
-            -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE="${{ github.workspace }}/dist" `
-            -DSAHERATOR_EMBED_OPENING_BOOK=ON `
-            -DSAHERATOR_OPENING_BOOK_FILE="${{ github.workspace }}/opening-book/komodo.bin" `
+          cmake -S . -B build-release -G "MinGW Makefiles" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="${PWD}/dist" \
+            -DCMAKE_EXE_LINKER_FLAGS="-static -static-libgcc -static-libstdc++" \
+            -DSAHERATOR_EMBED_OPENING_BOOK=ON \
+            -DSAHERATOR_OPENING_BOOK_FILE="${PWD}/opening-book/komodo.bin" \
             -DSAHERATOR_NATIVE_OPTIMIZATION=OFF
 
       - name: Build
