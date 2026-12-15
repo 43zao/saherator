@@ -1,0 +1,106 @@
+
+name: Release Saherator
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x64
+            asset: Saherator-linux-x64
+
+          - os: windows-latest
+            platform: windows-x64
+            asset: Saherator-windows-x64.exe
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          lfs: true
+
+      - name: Verify opening book
+        shell: bash
+        run: |
+          test -f opening-book/komodo.bin || {
+            echo "Opening book not found!"
+            exit 1
+          }
+
+      - name: Configure CMake (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cmake -S . -B build-release \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="${GITHUB_WORKSPACE}/dist" \
+            -DSAHERATOR_EMBED_OPENING_BOOK=ON \
+            -DSAHERATOR_OPENING_BOOK_FILE="${GITHUB_WORKSPACE}/opening-book/komodo.bin" \
+            -DSAHERATOR_NATIVE_OPTIMIZATION=OFF
+
+      - name: Configure CMake (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cmake -S . -B build-release -A x64 `
+            -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE="${{ github.workspace }}/dist" `
+            -DSAHERATOR_EMBED_OPENING_BOOK=ON `
+            -DSAHERATOR_OPENING_BOOK_FILE="${{ github.workspace }}/opening-book/komodo.bin" `
+            -DSAHERATOR_NATIVE_OPTIMIZATION=OFF
+
+      - name: Build
+        run: cmake --build build-release --config Release --parallel
+
+      - name: Prepare release binary (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p release-assets
+          cp dist/Saherator release-assets/${{ matrix.asset }}
+          chmod +x release-assets/${{ matrix.asset }}
+
+      - name: Prepare release binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release-assets | Out-Null
+          Copy-Item dist/Saherator.exe release-assets/${{ matrix.asset }}
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: saherator-${{ matrix.platform }}
+          path: release-assets/${{ matrix.asset }}
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Saherator ${{ github.ref_name }}
+          generate_release_notes: true
+          files: release-assets/*
