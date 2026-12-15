@@ -25,6 +25,15 @@ target_include_directories(Saherator PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fathom"
 )
 
+# Fathom requires C11 atomics.
+if(MSVC)
+    set_source_files_properties(
+        third_party/fathom/tbprobe.c
+        PROPERTIES
+        COMPILE_OPTIONS "/std:c11"
+    )
+endif()
+
 # Optionally embed a Polyglot opening book.
 option(SAHERATOR_EMBED_OPENING_BOOK
     "Embed a Polyglot opening book in the executable"
