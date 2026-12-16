@@ -2,100 +2,97 @@
 #include "attacks.h"
 #include "tbprobe.h"
 
-namespace Tablebase
+namespace Saherator::Tablebase
 {
-    namespace
+    static bool loaded = false;
+
+    struct Position
     {
-        bool loaded = false;
+        U64 white;
+        U64 black;
+        U64 kings;
+        U64 queens;
+        U64 rooks;
+        U64 bishops;
+        U64 knights;
+        U64 pawns;
+        unsigned ep;
+        bool whiteToMove;
+    };
 
-        struct Position
-        {
-            U64 white;
-            U64 black;
-            U64 kings;
-            U64 queens;
-            U64 rooks;
-            U64 bishops;
-            U64 knights;
-            U64 pawns;
-            unsigned ep;
-            bool whiteToMove;
-        };
+    static Position to_position(const Board &board)
+    {
+        return {
+            board.occ[WHITE],
+            board.occ[BLACK],
+            board.pieces[W_K] | board.pieces[B_K],
+            board.pieces[W_Q] | board.pieces[B_Q],
+            board.pieces[W_R] | board.pieces[B_R],
+            board.pieces[W_B] | board.pieces[B_B],
+            board.pieces[W_N] | board.pieces[B_N],
+            board.pieces[W_P] | board.pieces[B_P],
+            board.ep < 0 ? 0U : static_cast<unsigned>(board.ep),
+            board.stm == WHITE};
+    }
 
-        Position to_position(const Board &board)
+    static bool can_probe(const Board &board)
+    {
+        return loaded && board.castling == 0 &&
+               bit_count(board.occ[BOTH]) <= static_cast<int>(TB_LARGEST);
+    }
+
+    static int convert_wdl(unsigned result)
+    {
+        switch (result)
         {
-            return {
-                board.occ[WHITE],
-                board.occ[BLACK],
-                board.pieces[W_K] | board.pieces[B_K],
-                board.pieces[W_Q] | board.pieces[B_Q],
-                board.pieces[W_R] | board.pieces[B_R],
-                board.pieces[W_B] | board.pieces[B_B],
-                board.pieces[W_N] | board.pieces[B_N],
-                board.pieces[W_P] | board.pieces[B_P],
-                board.ep < 0 ? 0U : static_cast<unsigned>(board.ep),
-                board.stm == WHITE};
+        case TB_WIN: return 2;
+        case TB_LOSS: return -2;
+        case TB_CURSED_WIN:
+        case TB_BLESSED_LOSS:
+        case TB_DRAW: return 0;
+        default: return 0;
+        }
+    }
+
+    static bool decode_root_move(unsigned result, const Board &board, Move &move)
+    {
+        const int from = static_cast<int>(TB_GET_FROM(result));
+        const int to = static_cast<int>(TB_GET_TO(result));
+        const unsigned promotion = TB_GET_PROMOTES(result);
+
+        int promotionPiece = -1;
+        switch (promotion)
+        {
+        case TB_PROMOTES_NONE: break;
+        case TB_PROMOTES_QUEEN: promotionPiece = W_Q; break;
+        case TB_PROMOTES_ROOK: promotionPiece = W_R; break;
+        case TB_PROMOTES_BISHOP: promotionPiece = W_B; break;
+        case TB_PROMOTES_KNIGHT: promotionPiece = W_N; break;
+        default: return false;
         }
 
-        bool can_probe(const Board &board)
+        if (board.stm == BLACK && promotionPiece >= 0)
+            promotionPiece += 6;
+
+        MoveGen::MoveList legalMoves;
+        Attacks::generate_legal_fast(board, legalMoves);
+        for (int i = 0; i < legalMoves.count; ++i)
         {
-            return loaded && board.castling == 0 &&
-                   bit_count(board.occ[BOTH]) <= static_cast<int>(TB_LARGEST);
+            const Move candidate = legalMoves.moves[i];
+            const bool isPromotion = (move_flags(candidate) & MF_PROMO) != 0;
+
+            if (move_from(candidate) != from || move_to(candidate) != to)
+                continue;
+            if (isPromotion != (promotion != TB_PROMOTES_NONE))
+                continue;
+            if (isPromotion && move_piece(candidate) != promotionPiece)
+                continue;
+
+            move = candidate;
+            return true;
         }
 
-        int convert_wdl(unsigned result)
-        {
-            switch (result)
-            {
-            case TB_WIN: return 2;
-            case TB_LOSS: return -2;
-            case TB_CURSED_WIN:
-            case TB_BLESSED_LOSS:
-            case TB_DRAW: return 0;
-            default: return 0;
-            }
-        }
-
-        bool decode_root_move(unsigned result, const Board &board, Move &move)
-        {
-            const int from = static_cast<int>(TB_GET_FROM(result));
-            const int to = static_cast<int>(TB_GET_TO(result));
-            const unsigned promotion = TB_GET_PROMOTES(result);
-
-            int promotionPiece = -1;
-            switch (promotion)
-            {
-            case TB_PROMOTES_NONE: break;
-            case TB_PROMOTES_QUEEN: promotionPiece = W_Q; break;
-            case TB_PROMOTES_ROOK: promotionPiece = W_R; break;
-            case TB_PROMOTES_BISHOP: promotionPiece = W_B; break;
-            case TB_PROMOTES_KNIGHT: promotionPiece = W_N; break;
-            default: return false;
-            }
-
-            if (board.stm == BLACK && promotionPiece >= 0)
-                promotionPiece += 6;
-
-            MoveList legalMoves;
-            generate_legal_fast(board, legalMoves);
-            for (int i = 0; i < legalMoves.count; ++i)
-            {
-                const Move candidate = legalMoves.moves[i];
-                const bool isPromotion = (move_flags(candidate) & MF_PROMO) != 0;
-
-                if (move_from(candidate) != from || move_to(candidate) != to)
-                    continue;
-                if (isPromotion != (promotion != TB_PROMOTES_NONE))
-                    continue;
-                if (isPromotion && move_piece(candidate) != promotionPiece)
-                    continue;
-
-                move = candidate;
-                return true;
-            }
-
-            return false;
-        }
+        return false;
     }
 
     bool initialize(const std::string &path)
@@ -172,4 +169,4 @@ namespace Tablebase
 
         return RootStatus::MoveFound;
     }
-}
+} // namespace Saherator::Tablebase

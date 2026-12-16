@@ -1,33 +1,36 @@
 #pragma once
 #include "board.h"
 
-// Standard perft tests for move generation correctness.
-
-struct PerftStats
+namespace Saherator::Perft
 {
-    U64 nodes = 0;
-    U64 captures = 0;
-    U64 ep = 0;
-    U64 castles = 0;
-    U64 promotions = 0;
-    U64 checks = 0;
+    // Standard perft tests for move generation correctness.
 
-    void add(const PerftStats &other)
+    struct PerftStats
     {
-        nodes += other.nodes;
-        captures += other.captures;
-        ep += other.ep;
-        castles += other.castles;
-        promotions += other.promotions;
-        checks += other.checks;
-    }
-};
+        U64 nodes = 0;
+        U64 captures = 0;
+        U64 ep = 0;
+        U64 castles = 0;
+        U64 promotions = 0;
+        U64 checks = 0;
 
-void perft_recursive(Board &board, int depth, PerftStats &stats);
+        void add(const PerftStats &other)
+        {
+            nodes += other.nodes;
+            captures += other.captures;
+            ep += other.ep;
+            castles += other.castles;
+            promotions += other.promotions;
+            checks += other.checks;
+        }
+    };
 
-// prints stats per root node
-void perft_divide(Board &board, int depth);
+    void perft_recursive(Board &board, int depth, PerftStats &stats);
 
-// prints only the node count
-// used for perft_diff.py testing against stockfish perft
-void perft_divide_plain(Board &board, int depth);
+    // prints stats per root node
+    void perft_divide(Board &board, int depth);
+
+    // prints only the node count
+    // used for perft_diff.py testing against stockfish perft
+    void perft_divide_plain(Board &board, int depth);
+} // namespace Saherator::Perft

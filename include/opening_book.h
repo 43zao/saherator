@@ -5,7 +5,7 @@
 // Reads Polyglot opening books and converts their moves to/from the engine's
 // packed Move representation.
 
-namespace OpeningBook
+namespace Saherator::OpeningBook
 {
     struct Entry
     {
@@ -33,4 +33,4 @@ namespace OpeningBook
 
     // selects a legal book move for the position, weighted by book frequency.
     bool probe(const Board &board, Move &engineMove);
-}
+} // namespace Saherator::OpeningBook

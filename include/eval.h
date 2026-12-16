@@ -15,7 +15,6 @@
 // Rooks on the seventh rank
 // Bishop pair bonus
 // King safety: pawn shelter and attacks against the king zone
-// Insufficient-material draws (bare kings, or a lone minor piece)
 // Opposite-coloured bishop endings (endgame score halved)
 // Fifty-move clock scaling of the score
 // Side-to-move tempo bonus
@@ -23,9 +22,9 @@
 // Evaluation is returned from the side-to-move perspective:
 // positive = favorable for the side to move.
 
-// init_movegen() and init_eval() must both be called before evaluate().
+// MoveGen::init_movegen() and init_eval() must both be called before evaluate().
 
-namespace Eval
+namespace Saherator::Eval
 {
     constexpr int MATE_SCORE = 30000;
     constexpr int INF = 32000;
@@ -62,4 +61,4 @@ namespace Eval
 
     // Evaluates a position from the side-to-move perspective.
     int evaluate(const Board& board);
-}
+} // namespace Saherator::Eval

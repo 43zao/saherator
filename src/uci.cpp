@@ -17,7 +17,7 @@
 #include <filesystem>
 #include <new>
 
-namespace UCI
+namespace Saherator::UCI
 {
 #ifdef SAHERATOR_EMBED_OPENING_BOOK
     static const std::string DEFAULT_BOOK_FILE = "<embedded>";
@@ -113,8 +113,8 @@ namespace UCI
     U32 parse_move(Board &board, const std::string &str)
     {
         // uses movegen trick to parse
-        MoveList list;
-        generate_legal_fast(board, list);
+        MoveGen::MoveList list;
+        Attacks::generate_legal_fast(board, list);
 
         for (int i = 0; i < list.count; i++)
         {
@@ -442,7 +442,7 @@ namespace UCI
         // Perft execution
         if (perftDepth >= 0)
         {
-            perft_divide(board, perftDepth);
+            Perft::perft_divide(board, perftDepth);
             return;
         }
 
@@ -467,8 +467,8 @@ namespace UCI
     void loop()
     {
         // IMPORTANT: initializes all data structures
-        init_movegen();
-        init_between_tables();
+        MoveGen::init_movegen();
+        Attacks::init_between_tables();
         Search::resize_tt(Search::DEFAULT_HASH_SIZE);
         Eval::init_eval();
         OpeningBook::initialize(bookFile);
@@ -594,4 +594,4 @@ namespace UCI
         }
     }
 
-}
+} // namespace Saherator::UCI

@@ -15,7 +15,7 @@
 #include <limits>
 #include <thread>
 
-namespace Search
+namespace Saherator::Search
 {
     //--------------------------------------------------
     // CONSTANTS
@@ -317,8 +317,8 @@ namespace Search
 
         if (baseTime <= 0 || currentTC.movetime > 0) return baseTime;
 
-        MoveList rootMoves;
-        generate_legal_fast(board, rootMoves);
+        MoveGen::MoveList rootMoves;
+        Attacks::generate_legal_fast(board, rootMoves);
 
         int forcingMoves = 0;
         for (int i = 0; i < rootMoves.count; ++i)
@@ -462,8 +462,8 @@ namespace Search
     {
         if (!inCheck) return 0;
 
-        MoveList legal;
-        generate_legal_fast(board, legal);
+        MoveGen::MoveList legal;
+        Attacks::generate_legal_fast(board, legal);
         return legal.count == 0 ? -Eval::MATE_SCORE + board.ply : 0;
     }
 
@@ -552,7 +552,7 @@ namespace Search
         return historyTable[board.stm][move_from(move)][move_to(move)];
     }
 
-    static inline void score_moves(const Board &board, const MoveList &moves,
+    static inline void score_moves(const Board &board, const MoveGen::MoveList &moves,
                                    int *scores, Move ttMove,
                                    Move killer1, Move killer2)
     {
@@ -562,7 +562,7 @@ namespace Search
 
     // Selection step: move the best remaining move to index start. Most
     // nodes cut off within the first few moves, so this beats a full sort.
-    static inline void pick_move(MoveList &moves, int *scores, int start)
+    static inline void pick_move(MoveGen::MoveList &moves, int *scores, int start)
     {
         int best = start;
         for (int j = start + 1; j < moves.count; ++j)
@@ -650,8 +650,8 @@ namespace Search
 
         while (move != 0 && count < maxLen && board.ply < Board::MAX_PLY - 4)
         {
-            MoveList legal;
-            generate_legal_fast(board, legal);
+            MoveGen::MoveList legal;
+            Attacks::generate_legal_fast(board, legal);
 
             bool isLegal = false;
             for (int k = 0; k < legal.count; ++k)
@@ -716,7 +716,7 @@ namespace Search
 
         if (is_repetition(board)) return 0;
 
-        const bool inCheck = is_in_check(board);
+        const bool inCheck = Attacks::is_in_check(board);
 
         if (is_50_move_draw(board)) return fifty_move_score(board, inCheck);
 
@@ -747,7 +747,7 @@ namespace Search
 
         const int originalAlpha = alpha;
 
-        MoveList moves;
+        MoveGen::MoveList moves;
         int bestScore;
         int standPat = NO_EVAL;
 
@@ -755,7 +755,7 @@ namespace Search
         {
             // No stand-pat in check: every legal evasion must be searched.
             bestScore = -Eval::MATE_SCORE + ply;
-            generate_legal_fast(board, moves);
+            Attacks::generate_legal_fast(board, moves);
 
             if (moves.count == 0) return bestScore;
         }
@@ -767,7 +767,7 @@ namespace Search
             if (standPat >= beta) return standPat;
             if (standPat > alpha) alpha = standPat;
 
-            generate_captures(board, moves);
+            Attacks::generate_captures(board, moves);
         }
 
         int scores[MAX_MOVES];
@@ -849,7 +849,7 @@ namespace Search
 
         if (is_repetition(board)) return 0;
 
-        const bool inCheck = is_in_check(board);
+        const bool inCheck = Attacks::is_in_check(board);
 
         if (is_50_move_draw(board)) return fifty_move_score(board, inCheck);
 
@@ -935,8 +935,8 @@ namespace Search
         // internal iterative reduction: no hash move, so search shallower
         if (depth >= 4 && ttMove == 0) depth--;
 
-        MoveList moves;
-        generate_legal_fast(board, moves);
+        MoveGen::MoveList moves;
+        Attacks::generate_legal_fast(board, moves);
 
         // checkmate / stalemate detection
         if (moves.count == 0) return inCheck ? -Eval::MATE_SCORE + ply : 0;
@@ -970,7 +970,7 @@ namespace Search
 
             if (!board.make_move(move)) continue;
 
-            const bool givesCheck = is_in_check(board);
+            const bool givesCheck = Attacks::is_in_check(board);
 
             // late move pruning and futility pruning (quiet, non-checking
             // moves in non-PV nodes, never before the first move is searched)
@@ -1103,8 +1103,8 @@ namespace Search
         result.bestMove = 0;
         result.score = -Eval::INF;
 
-        MoveList moves;
-        generate_legal_fast(board, moves);
+        MoveGen::MoveList moves;
+        Attacks::generate_legal_fast(board, moves);
 
         if (moves.count == 0) return result;
 
@@ -1165,7 +1165,7 @@ namespace Search
     // MAIN SEARCH
     //--------------------------------------------------
 
-    static bool contains_move(const MoveList &list, Move move)
+    static bool contains_move(const MoveGen::MoveList &list, Move move)
     {
         for (int i = 0; i < list.count; ++i)
             if (list.moves[i] == move) return true;
@@ -1198,13 +1198,13 @@ namespace Search
                 for (int t = 0; t < 64; ++t)
                     historyTable[c][f][t] /= 2;
 
-        MoveList rootMoves;
-        generate_legal_fast(board, rootMoves);
+        MoveGen::MoveList rootMoves;
+        Attacks::generate_legal_fast(board, rootMoves);
 
         // no legal move: checkmate or stalemate
         if (rootMoves.count == 0)
         {
-            best.score = is_in_check(board) ? -Eval::MATE_SCORE + board.ply : 0;
+            best.score = Attacks::is_in_check(board) ? -Eval::MATE_SCORE + board.ply : 0;
             std::cout << "info depth 0 score " << score_string(best.score) << std::endl;
             return best;
         }
@@ -1238,7 +1238,7 @@ namespace Search
             currentTC.movetime <= 0)
         {
             best.bestMove = rootMoves.moves[0];
-            best.score = is_in_check(board) ? 0 : Eval::evaluate(board);
+            best.score = Attacks::is_in_check(board) ? 0 : Eval::evaluate(board);
             std::cout << "info depth 0 score cp " << best.score << std::endl;
             return best;
         }
@@ -1441,4 +1441,4 @@ namespace Search
         return result;
     }
 
-}
+} // namespace Saherator::Search

@@ -2,144 +2,173 @@
 #include "movegen.h"
 #include "utils.h"
 
-namespace Eval
+namespace Saherator::Eval
 {
     //-----------------------------------------
-    // PeSTO TABLES (VERTICALLY FLIPPED)
+    // TUNED PIECE-SQUARE TABLES (a1 = 0)
     //-----------------------------------------
 
     const int mg_pawn_table[64] = {
         0, 0, 0, 0, 0, 0, 0, 0,
-        -35, -1, -20, -23, -15, 24, 38, -22,
-        -26, -4, -4, -10, 3, 3, 33, -12,
-        -27, -2, -5, 12, 17, 6, 10, -25,
-        -14, 13, 6, 21, 23, 12, 17, -23,
-        -6, 7, 26, 31, 65, 56, 25, -20,
-        98, 134, 61, 95, 68, 126, 34, -11,
+        -27, -24, -25, -21, -24, 5, 17, -27,
+        -24, -25, -21, -21, -17, -15, 10, -22,
+        -25, -19, -5, 0, 3, 4, 2, -27,
+        -15, 3, -5, 14, 11, 4, 2, -20,
+        -12, 1, 31, 20, 44, 66, 27, -31,
+        99, 133, 72, 88, 76, 120, 0, -15,
         0, 0, 0, 0, 0, 0, 0, 0
     };
 
     const int eg_pawn_table[64] = {
         0, 0, 0, 0, 0, 0, 0, 0,
-        13, 8, 8, 10, 13, 0, 2, -7,
-        4, 7, -6, 1, 0, -5, -1, -8,
-        13, 9, -3, -7, -7, -8, 3, -1,
-        32, 24, 13, 5, -2, 4, 17, 17,
-        94, 100, 85, 67, 56, 53, 82, 84,
-        178, 173, 158, 134, 147, 132, 165, 187,
+        30, 23, 10, 4, 14, 17, 6, 15,
+        24, 15, 9, 14, 10, 11, 1, 4,
+        29, 30, 5, 2, 1, 5, 13, 8,
+        49, 38, 22, -2, 8, 12, 24, 20,
+        86, 72, 53, 23, 9, 19, 54, 46,
+        125, 124, 137, 95, 92, 100, 152, 128,
         0, 0, 0, 0, 0, 0, 0, 0
     };
 
     const int mg_knight_table[64] = {
-        -105, -21, -58, -33, -17, -28, -19, -23,
-        -29, -53, -12, -3, -1, 18, -14, -19,
-        -23, -9, 12, 10, 19, 17, 25, -16,
-        -13, 4, 16, 13, 28, 19, 21, -8,
-        -9, 17, 19, 53, 37, 69, 18, 22,
-        -47, 60, 37, 65, 84, 129, 73, 44,
-        -73, -41, 72, 36, 23, 62, 7, -17,
-        -167, -89, -34, -49, 61, -97, -15, -107
+        -86, -13, -35, -17, -3, 7, -17, -15,
+        -18, -17, -2, 13, 13, 20, -19, 15,
+        -14, 0, 6, 13, 33, 13, 25, -3,
+        8, 6, 19, 14, 22, 23, 14, 3,
+        -3, 15, 32, 35, 14, 55, 19, 39,
+        -1, 40, 33, 59, 81, 102, 56, 4,
+        -29, -20, 45, 48, 35, 58, 19, -3,
+        -157, -86, -9, -26, 66, -90, -11, -105
     };
 
     const int eg_knight_table[64] = {
-        -29, -51, -23, -15, -22, -18, -50, -64,
-        -42, -20, -10, -5, -2, -20, -23, -44,
-        -23, -3, -1, 15, 10, -3, -20, -22,
-        -18, -6, 16, 25, 16, 17, 4, -18,
-        -17, 3, 22, 22, 22, 11, 8, -18,
-        -24, -20, 10, 9, -1, -9, -19, -41,
-        -25, -8, -25, -2, -9, -25, -24, -52,
-        -58, -38, -13, -28, -31, -27, -63, -99
+        -35, -36, -15, -12, -16, -14, -40, -54,
+        -31, -5, -6, -9, -12, -12, -2, -52,
+        -5, -7, -6, 10, 8, -9, -18, -33,
+        -4, 11, 13, 25, 25, 17, 16, -17,
+        13, 16, 20, 36, 24, 17, 9, -3,
+        -8, 5, 14, 10, -5, -10, 11, -28,
+        4, 11, 4, 15, 11, -18, -5, -49,
+        -44, -22, 17, 8, -1, -13, -48, -91
     };
 
     const int mg_bishop_table[64] = {
-        -33, -3, -14, -21, -13, -12, -39, -21,
-        4, 15, 16, 0, 7, 21, 33, 1,
-        0, 15, 15, 15, 14, 27, 18, 10,
-        -6, 13, 13, 26, 34, 12, 10, 4,
-        -4, 5, 19, 50, 37, 37, 7, -2,
-        -16, 37, 43, 40, 35, 50, 37, -2,
-        -26, 16, -18, -13, 30, 59, 18, -47,
-        -29, 4, -82, -37, -25, -42, 7, -8
+        -42, 8, -11, -13, -12, -12, -23, -28,
+        6, 3, 21, -5, 5, 22, 25, 12,
+        -16, 8, 9, 6, 4, 13, 18, 15,
+        -3, 6, 3, 20, 18, -8, 0, 15,
+        -4, 0, 5, 42, 11, 13, -5, -17,
+        9, 26, 37, 14, 34, 56, 33, 12,
+        -28, 1, 3, -6, 9, 30, -11, -55,
+        -22, 0, -69, -51, -21, -51, 3, 8
     };
 
     const int eg_bishop_table[64] = {
-        -23, -9, -23, -5, -9, -16, -5, -17,
-        -14, -18, -7, -1, 4, -9, -15, -27,
-        -12, -3, 8, 10, 13, 3, -7, -15,
-        -6, 3, 13, 19, 7, 10, -3, -9,
-        -3, 9, 12, 9, 14, 10, 3, 2,
-        2, -8, 0, -1, -2, 6, 0, 4,
-        -8, -4, 7, -12, -3, -13, -4, -14,
-        -14, -21, -11, -8, -7, -9, -17, -24
+        -29, -24, -18, -9, -12, -11, -22, -2,
+        -22, -24, -19, -4, -1, -13, -14, -44,
+        0, -3, 9, 3, 20, 2, -14, -15,
+        -9, 9, 11, 11, 3, 7, -8, -21,
+        16, 8, 8, 9, 3, 1, 7, 3,
+        -2, -1, 1, 3, -3, 12, -2, -2,
+        5, 12, 8, 1, 4, -10, 9, -10,
+        5, -6, 15, 20, 6, 19, -11, -4
     };
 
     const int mg_rook_table[64] = {
-        -19, -13, 1, 17, 16, 7, -37, -26,
-        -44, -16, -20, -9, -1, 11, -6, -71,
-        -45, -25, -16, -17, 3, 0, -5, -33,
-        -36, -26, -12, -1, 9, -7, 6, -23,
-        -24, -11, 7, 26, 24, 35, -8, -20,
-        -5, 19, 26, 36, 17, 45, 61, 16,
-        27, 32, 58, 62, 80, 67, 26, 44,
-        32, 42, 32, 51, 63, 9, 31, 43
+        4, 11, 11, 15, 20, 12, -9, 8,
+        -14, 7, -9, -4, 4, 9, 3, -54,
+        -25, -15, -5, -10, 4, 3, 12, -7,
+        -20, -9, -13, 9, 0, -14, 14, -7,
+        2, 1, 18, 47, 19, 28, 3, 5,
+        8, 51, 21, 39, 51, 50, 76, 43,
+        17, 18, 39, 55, 60, 75, 52, 47,
+        50, 44, 43, 45, 62, 18, 44, 65
     };
 
     const int eg_rook_table[64] = {
-        -9, 2, 3, -1, -5, -13, 4, -20,
-        -6, -6, 0, 2, -9, -9, -11, -3,
-        -4, 0, -5, -1, -7, -12, -8, -16,
-        3, 5, 8, 4, -5, -6, -8, -11,
-        4, 3, 13, 1, 2, 1, -1, 2,
-        7, 7, 7, 5, 4, -3, -5, -3,
-        11, 13, 13, 11, -3, 3, 8, 3,
-        13, 10, 18, 15, 12, 12, 8, 5
+        6, 8, 13, 15, 3, 7, 6, -26,
+        -4, 7, 20, 20, 7, 1, -2, -5,
+        16, 20, 23, 21, 14, 8, 5, -5,
+        38, 49, 41, 30, 28, 35, 23, 18,
+        45, 49, 46, 31, 39, 37, 48, 32,
+        51, 44, 51, 37, 36, 37, 28, 32,
+        20, 19, 15, 11, 7, 10, 17, 12,
+        15, 32, 29, 35, 26, 36, 41, 32
     };
 
     const int mg_queen_table[64] = {
-        -1, -18, -9, 10, -15, -25, -31, -50,
-        -35, -8, 11, 2, 8, 15, -3, 1,
-        -14, 2, -11, -2, -5, 2, 14, 5,
-        -9, -26, -9, -10, -2, -4, 3, -3,
-        -27, -27, -16, -16, -1, 17, -2, 1,
-        -13, -17, 7, 8, 29, 56, 47, 57,
-        -24, -39, -5, 1, -16, 57, 28, 54,
-        -28, 0, 29, 12, 59, 44, 43, 45
+        8, -1, 7, 12, 6, -22, -49, -55,
+        -24, 6, 15, 14, 16, 20, 2, -9,
+        3, 7, 4, 0, -1, 0, 4, -12,
+        5, -13, 7, -4, -2, -6, -2, -9,
+        -4, 3, 2, -2, -3, -6, -12, -3,
+        2, 10, 3, 10, 29, 57, 48, 33,
+        -2, -23, 15, -8, -23, 46, 30, 57,
+        -5, 7, 20, 4, 46, 49, 44, 54
     };
 
     const int eg_queen_table[64] = {
-        -33, -28, -22, -43, -5, -32, -20, -41,
-        -22, -23, -30, -16, -16, -23, -36, -32,
-        -16, -27, 15, 6, 9, 17, 10, 5,
-        -18, 28, 19, 47, 31, 34, 39, 23,
-        3, 22, 24, 45, 57, 40, 57, 36,
-        -20, 6, 9, 49, 47, 35, 19, 9,
-        -17, 20, 32, 41, 58, 25, 30, 0,
-        -9, 22, 22, 27, 27, 19, 10, 20
+        -39, -17, -28, -29, -23, -22, -25, -43,
+        -27, -22, -27, -22, -9, -27, -32, -37,
+        -5, -10, 9, 2, 16, 20, 5, 6,
+        8, 30, 22, 56, 26, 44, 41, 27,
+        28, 38, 30, 49, 63, 66, 76, 36,
+        0, 30, 36, 48, 48, 47, 21, 21,
+        7, 44, 47, 54, 64, 39, 34, 11,
+        6, 22, 24, 24, 18, 18, 15, 15
     };
 
     const int mg_king_table[64] = {
-        -15, 36, 12, -54, 8, -28, 24, 14,
-        1, 7, -8, -64, -43, -16, 9, 8,
-        -14, -14, -22, -46, -44, -30, -15, -27,
-        -49, -1, -27, -39, -46, -44, -33, -51,
-        -17, -20, -12, -27, -30, -25, -14, -36,
-        -9, 24, 2, -16, -20, 6, 22, -22,
-        29, -1, -20, -7, -8, -4, -38, -29,
-        -65, 23, 16, -15, -56, -34, 2, 13
+        -21, 21, 6, -64, 8, -42, 25, 0,
+        0, 9, -26, -54, -17, -21, 12, -1,
+        -21, 0, -17, -35, -39, -35, -19, -31,
+        -50, -12, -21, -40, -34, -60, -29, -41,
+        -17, -26, -15, -35, -30, -30, -18, -35,
+        -5, 22, 1, -16, -16, 5, 14, -16,
+        29, 3, -15, -3, 0, 3, -27, -32,
+        -62, 26, 16, -8, -51, -27, 2, 10
     };
 
-    // NOT PeSTO, manually edited
     const int eg_king_table[64] = {
-        -53, -34, -21, -11, -28, -14, -24, -43,
-        -27, -11, 4, 13, 14, 4, -5, -17,
-        -19, 3, 21, 22, 23, 24, 17, -9,
-        -18, 14, 21, 41, 39, 28, 16, -11,
-        -8, 24, 34, 40, 41, 33, 26, 3,
-        10, 26, 34, 36, 38, 35, 34, 12,
-        -12, 17, 14, 17, 17, 28, 23, 11,
-        -44, -25, -8, 0, 0, 8, -12, -37
+        -41, -47, -31, -22, -51, -23, -48, -65,
+        -27, -18, -7, 2, -8, -7, -19, -38,
+        -25, -11, 8, 13, 13, 8, -3, -20,
+        -15, 9, 26, 34, 33, 30, 12, -10,
+        7, 29, 39, 41, 49, 50, 47, 1,
+        15, 39, 48, 50, 55, 62, 50, 11,
+        -14, 20, 37, 39, 48, 53, 55, -1,
+        -55, -18, -9, 13, 14, 26, 8, -42
     };
+
+    static constexpr int passedMg[8] = {
+        0, 4, 4, 8, 25, 56, 80, 0
+    };
+
+    static constexpr int passedEg[8] = {
+        0, 0, 6, 34, 58, 97, 85, 0
+    };
+
+    static constexpr int mobilityMg[6] = {0, 5, 4, 2, 1, 0};
+    static constexpr int mobilityEg[6] = {0, 6, 6, 5, 7, 0};
+
+    static constexpr int kingAttackWeight[6] = {1, 2, 2, 3, 5, 0};
+
+    // Positional weights for the middlegame and endgame.
+    static constexpr int doubledMg = 12, doubledEg = 18;
+    static constexpr int isolatedMg = 13, isolatedEg = 9;
+    static constexpr int connectedMg = 13, connectedEg = 9;
+    static constexpr int phalanxMg = 5, phalanxEg = 5;
+    static constexpr int supportedPasserMg = 20, supportedPasserEg = 2;
+    static constexpr int clearPathMg = 2, clearPathEg = 21;
+    static constexpr int knightOutpostMg = 23, knightOutpostEg = 16;
+    static constexpr int bishopOutpostMg = 23, bishopOutpostEg = 12;
+    static constexpr int rookOpenMg = 28, rookOpenEg = 4;
+    static constexpr int rookSemiOpenMg = 11, rookSemiOpenEg = 15;
+    static constexpr int rookSeventhMg = 4, rookSeventhEg = 37;
+    static constexpr int bishopPairMg = 20, bishopPairEg = 55;
+    static constexpr int shelterPawnNear = 8, shelterMissing = -17, shelterPawnFar = 6;
+    static constexpr int dangerPerAttacker = 3, dangerCap = 120;
+    static constexpr int tempo = 2;
 
     static const int *mgPestoTable[6] = {
         mg_pawn_table,
@@ -177,19 +206,6 @@ namespace Eval
         return FILE_A << file;
     }
 
-    static constexpr int passedPawnBonusMg[8] = {
-        0, 5, 10, 20, 35, 60, 90, 0
-    };
-
-    static constexpr int passedPawnBonusEg[8] = {
-        0, 10, 20, 40, 60, 90, 140, 0
-    };
-
-    static constexpr int mgMobility[6] = {0, 4, 4, 2, 1, 0};
-    static constexpr int egMobility[6] = {0, 3, 4, 3, 2, 0};
-
-    static constexpr int kingAttackWeight[6] = {1, 2, 2, 3, 5, 0};
-
     inline int mirror_sq(int sq)
     {
         return sq ^ 56;
@@ -206,18 +222,18 @@ namespace Eval
         switch (type)
         {
         case 0:
-            return get_pawn_attacks(color, sq);
+            return MoveGen::get_pawn_attacks(color, sq);
         case 1:
-            return get_knight_attacks(sq);
+            return MoveGen::get_knight_attacks(sq);
         case 2:
-            return get_bishop_attacks(sq, occupied);
+            return MoveGen::get_bishop_attacks(sq, occupied);
         case 3:
-            return get_rook_attacks(sq, occupied);
+            return MoveGen::get_rook_attacks(sq, occupied);
         case 4:
-            return get_bishop_attacks(sq, occupied) |
-                   get_rook_attacks(sq, occupied);
+            return MoveGen::get_bishop_attacks(sq, occupied) |
+                   MoveGen::get_rook_attacks(sq, occupied);
         default:
-            return get_king_attacks(sq);
+            return MoveGen::get_king_attacks(sq);
         }
     }
 
@@ -280,10 +296,6 @@ namespace Eval
                                int &mg,
                                int &eg)
     {
-        static constexpr int doubledMg = 14;
-        static constexpr int doubledEg = 17;
-        static constexpr int isolatedMg = 13;
-        static constexpr int isolatedEg = 15;
         for (int color = WHITE; color <= BLACK; ++color)
         {
             const int sign = color == WHITE ? 1 : -1;
@@ -320,29 +332,29 @@ namespace Eval
                 // Connected pawns: a pawn defended by another friendly pawn.
                 if (info[color].pawnAttacks & bit)
                 {
-                    mg += sign * 6;
-                    eg += sign * 8;
+                    mg += sign * connectedMg;
+                    eg += sign * connectedEg;
                 }
 
                 // Phalanx: adjacent friendly pawn on the same rank.
                 if (is_phalanx_pawn(pawns, sq))
                 {
-                    mg += sign * 4;
-                    eg += sign * 5;
+                    mg += sign * phalanxMg;
+                    eg += sign * phalanxEg;
                 }
 
                 // Passed pawn: no enemy pawn on its file
                 // or either adjacent file in front of it.
                 if (!(enemyPawns & passedMask[color][sq]))
                 {
-                    mg += sign * passedPawnBonusMg[relativeRank];
-                    eg += sign * passedPawnBonusEg[relativeRank];
+                    mg += sign * passedMg[relativeRank];
+                    eg += sign * passedEg[relativeRank];
 
                     // A supported passer is more difficult to stop.
                     if (info[color].pawnAttacks & bit)
                     {
-                        mg += sign * 8;
-                        eg += sign * 12;
+                        mg += sign * supportedPasserMg;
+                        eg += sign * supportedPasserEg;
                     }
 
                     // Reward a clear route to promotion. passedMask already
@@ -351,8 +363,8 @@ namespace Eval
                     const U64 frontFile = passedMask[color][sq] & file_mask(file);
                     if (!(frontFile & occupied))
                     {
-                        mg += sign * 4;
-                        eg += sign * 8;
+                        mg += sign * clearPathMg;
+                        eg += sign * clearPathEg;
                     }
 
                     // A passer blockaded by an enemy piece is much less dangerous.
@@ -360,8 +372,8 @@ namespace Eval
                     if (stopSq >= 0 && stopSq < 64 &&
                         (board.occ[enemy] & square_bb(stopSq)))
                     {
-                        mg -= sign * (passedPawnBonusMg[relativeRank] / 4);
-                        eg -= sign * (passedPawnBonusEg[relativeRank] / 4);
+                        mg -= sign * (passedMg[relativeRank] / 4);
+                        eg -= sign * (passedEg[relativeRank] / 4);
                     }
                 }
             }
@@ -395,8 +407,8 @@ namespace Eval
                                                    ~board.occ[color] &
                                                    ~info[enemy].pawnAttacks);
 
-                    mg += sign * mobility * mgMobility[type];
-                    eg += sign * mobility * egMobility[type];
+                    mg += sign * mobility * mobilityMg[type];
+                    eg += sign * mobility * mobilityEg[type];
 
                     // Knight and bishop outposts: advanced, pawn-protected, and
                     // impossible to challenge by an enemy pawn now or later.
@@ -412,8 +424,8 @@ namespace Eval
                             !(enemyPawns & passedMask[color][sq] & ~file_mask(sq & 7));
                         if (relativeRank >= 3 && relativeRank <= 5 && supported && pawnSafe)
                         {
-                            mg += sign * (type == 1 ? 20 : 15);
-                            eg += sign * (type == 1 ? 14 : 11);
+                            mg += sign * (type == 1 ? knightOutpostMg : bishopOutpostMg);
+                            eg += sign * (type == 1 ? knightOutpostEg : bishopOutpostEg);
                         }
                     }
                 }
@@ -427,11 +439,6 @@ namespace Eval
 
     inline void evaluate_rooks_and_bishops(const Board &board, int &mg, int &eg)
     {
-        static constexpr int rookOpenMg = 22;
-        static constexpr int rookSemiOpenMg = 12;
-        static constexpr int rookOpenEg = 16;
-        static constexpr int rookSemiOpenEg = 9;
-
         const U64 whitePawns = board.pieces[W_P];
         const U64 blackPawns = board.pieces[B_P];
 
@@ -465,16 +472,16 @@ namespace Eval
                 const bool onSeventh = color == WHITE ? rank == 6 : rank == 1;
                 if (onSeventh)
                 {
-                    mg += sign * 18;
-                    eg += sign * 28;
+                    mg += sign * rookSeventhMg;
+                    eg += sign * rookSeventhEg;
                 }
             }
 
             const U64 bishops = board.pieces[color == WHITE ? W_B : B_B];
             if (bit_count(bishops) >= 2)
             {
-                mg += sign * 26;
-                eg += sign * 38;
+                mg += sign * bishopPairMg;
+                eg += sign * bishopPairEg;
             }
         }
     }
@@ -510,7 +517,7 @@ namespace Eval
 
     inline U64 king_zone(int kingSq, Color color)
     {
-        U64 zone = get_king_attacks(kingSq);
+        U64 zone = MoveGen::get_king_attacks(kingSq);
         const int file = kingSq & 7;
         const int rank = kingSq >> 3;
         const int dir = color == WHITE ? 1 : -1;
@@ -534,7 +541,7 @@ namespace Eval
                                  Color color)
     {
         const Color enemy = opposite(color);
-        const int kingSq = find_king_sq(board, color);
+        const int kingSq = MoveGen::find_king_sq(board, color);
         const int file = kingSq & 7;
         const int rank = kingSq >> 3;
         const int dir = color == WHITE ? 1 : -1;
@@ -554,10 +561,10 @@ namespace Eval
                 const int r1 = rank + dir;
                 const int r2 = rank + 2 * dir;
 
-                if (r1 >= 0 && r1 < 8 && (ownPawns & square_bb(r1 * 8 + f))) shelter += 8;
-                else if (r1 >= 0 && r1 < 8) shelter -= 3;
+                if (r1 >= 0 && r1 < 8 && (ownPawns & square_bb(r1 * 8 + f))) shelter += shelterPawnNear;
+                else if (r1 >= 0 && r1 < 8) shelter += shelterMissing;
 
-                if (r2 >= 0 && r2 < 8 && (ownPawns & square_bb(r2 * 8 + f))) shelter += 4;
+                if (r2 >= 0 && r2 < 8 && (ownPawns & square_bb(r2 * 8 + f))) shelter += shelterPawnFar;
             }
         }
 
@@ -585,9 +592,9 @@ namespace Eval
         int danger = 0;
         if (attackers >= 2)
         {
-            danger = (attackUnits * attackUnits) / 4 + attackers * 3;
+            danger = (attackUnits * attackUnits) / 4 + attackers * dangerPerAttacker;
             if (!enemyHasQueen) danger /= 2;
-            if (danger > 120) danger = 120;
+            if (danger > dangerCap) danger = dangerCap;
         }
 
         return shelter - danger;
@@ -597,7 +604,7 @@ namespace Eval
     // INIT
     //-----------------------------------------
 
-    // init_movegen() must have run before evaluate(), because attack generation
+    // MoveGen::init_movegen() must have run before evaluate(), because attack generation
     // below deliberately reuses the engine's precomputed movegen tables.
     void init_eval()
     {
@@ -619,7 +626,7 @@ namespace Eval
             }
         }
 
-        // PeSTO arrays are vertically flipped for a1=0 indexing.
+        // Piece-square tables use a1=0 indexing.
         // White uses sq; Black uses sq^56.
         for (int type = 0; type < 6; ++type)
         {
@@ -692,7 +699,6 @@ namespace Eval
         const int clock = board.halfmove < 100 ? board.halfmove : 100;
         score = score * (200 - clock) / 200;
 
-        constexpr int TEMPO = 8;
-        return (board.stm == WHITE ? score : -score) + TEMPO;
+        return (board.stm == WHITE ? score : -score) + tempo;
     }
-}
+} // namespace Saherator::Eval

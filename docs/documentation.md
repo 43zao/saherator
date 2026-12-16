@@ -1,55 +1,53 @@
-# saherator-1.2
+# Šaherator engine documentation
 
-## Utils (`utils.h`)
+[Board](#board-representation-boardh) · [Move generation](#move-generation-movegenh) · [Attacks](#attacks-and-legal-move-generation-attacksh) · [UCI](#uci-support-ucih) · [Opening book](#opening-book-support) · [Syzygy](#syzygy-endgame-tablebases) · [Evaluation](#evaluation-evalh) · [Search](#search-searchh) · [Time management](#time-management-timemanh)
 
-The utils file contains the low-level foundational components used across the entire engine.
+## Namespaces
 
-This includes:
+Shared types and board operations live in `Saherator`. Each module uses a single C++17 namespace declaration in its header and implementation. For example, `namespace Saherator::Search` can refer to `Board` directly and call `Attacks::generate_legal_fast()` across modules. The global `main()` calls `Saherator::UCI::loop()`.
 
-* Fixed-width integer aliases (`U64`, `U32`, etc.) for cleaner and more explicit bit manipulation.
-* Core enums for `Color` and `Piece` representation.
-* The default starting FEN string (`STARTFEN`).
-* Precomputed bitboard masks for:
+| Namespace | Responsibilities |
+| --- | --- |
+| `Saherator` | `Board`, `Undo`, `Move`, piece and color definitions, bitboard utilities |
+| `Saherator::MoveGen` | `MoveList`, attack tables, pseudo-legal and legacy move generation |
+| `Saherator::Attacks` | Check detection, pins, legal moves and captures |
+| `Saherator::Eval` | Position evaluation |
+| `Saherator::Search` | Search and transposition table |
+| `Saherator::TimeMan` | Time allocation |
+| `Saherator::OpeningBook` | Polyglot books |
+| `Saherator::Tablebase` | Syzygy probing through Fathom |
+| `Saherator::UCI` | Protocol handling |
+| `Saherator::Perft` | Move tree counts and divide output |
+| `Saherator::Tests` | Board and move generation diagnostics |
 
-  * individual files (`FILE_A` → `FILE_H`)
-  * individual ranks (`RANK_1` → `RANK_8`)
-* Castling bit masks.
-* Move flag bit masks for:
+The sections below use names relative to each module. File-local functions and mutable state use `static` in the implementation file.
 
-  * captures
-  * en passant
-  * castling
-  * double pawn pushes
-  * promotions
+## Utilities (`utils.h`)
+
+The shared header defines fixed-width integer aliases, `Color`, `Piece`, the starting position (`STARTFEN`), file and rank masks, castling rights and move flags.
 
 ### Move Encoding
 
-Moves are packed into a compact 32-bit integer format for faster storage and manipulation during move generation/search.
+A `Move` packs five fields into a 32-bit integer.
 
-Layout:
+| Bits | Field | Meaning |
+| --- | --- | --- |
+| 0–5 | `from` | Source square |
+| 6–11 | `to` | Destination square |
+| 12–15 | `piece` | Moving piece, or the promoted piece for a promotion |
+| 16–19 | `captured` | Captured piece, or `CAP_NONE` (15) for no capture |
+| 20–24 | `flags` | Capture, en passant, castling, double pawn push and promotion |
 
-`from | to | piece | captured | flags`
-
-Specifically:
-
-* bits `0-5` → source square
-* bits `6-11` → target square
-* bits `12-15` → moving piece (or promotion piece)
-* bits `16-19` → captured piece
-* bits `20-24` → special move flags
-
-For promotions, the stored piece value represents the promoted piece type, while the pawn move itself is implied.
+For promotions, the moving pawn is implicit. `move_captured()` translates `CAP_NONE` to `EMPTY`.
 
 ### Bitboard Utilities
 
-Contains helper functions for common bitboard operations:
-
-* `set_bit()` → sets a bit on a square
-* `clear_bit()` → clears a bit on a square
-* `bit_scan_forward()` → finds least significant bit
-* `bit_scan_reverse()` → finds most significant bit
-* `pop_lsb()` → removes and returns least significant bit
-* `bit_count()` → returns number of set bits
+- `set_bit()` → sets a bit on a square
+- `clear_bit()` → clears a bit on a square
+- `bit_scan_forward()` → finds least significant bit
+- `bit_scan_reverse()` → finds most significant bit
+- `pop_lsb()` clears the least significant set bit and returns its square index. The input must be nonzero.
+- `bit_count()` → returns number of set bits
 
 These rely on compiler intrinsics (`__builtin_ctzll`, `__builtin_popcountll`, etc.) for speed.
 
@@ -63,69 +61,50 @@ This is primarily intended for things like Zobrist hashing and other hashing-rel
 
 ## Board Representation (`board.h`)
 
-The board uses a **hybrid representation**:
+| Structure | Purpose |
+| --- | --- |
+| `pieces[12]` | One bitboard per piece and color for move generation and attacks |
+| `piece_at[64]` | Direct square lookup by piece ID or `EMPTY` |
+| `occ[3]` | White, black and combined occupancy |
 
-* **Bitboards (`pieces[12]`)** → fast move generation and attack calculations
-* **Mailbox array (`piece_at[64]`)** → fast direct square lookup
-* **Occupancy bitboards (`occ[3]`)** → white occupancy, black occupancy, combined occupancy
+### Board State
 
-This hybrid approach avoids expensive bit scanning when simple square lookups are needed while still keeping bitboard move generation fast.
-
-### Additional board state tracked:
-
-* side to move (`stm`)
-* fullmove counter
-* halfmove counter
-* castling rights
-* en passant square
-* Zobrist hash
-* undo stack
-* current ply depth
+- side to move (`stm`)
+- fullmove counter
+- halfmove counter
+- castling rights
+- en passant square
+- Zobrist hash
+- undo stack
+- current ply depth
 
 ### Undo System
 
 Moves are fully reversible through an `Undo` stack.
 
-Before each move, the engine stores:
-
-* previous Zobrist hash
-* move made
-* moved piece
-* captured piece
-* castling rights
-* en passant state
-* halfmove clock
+Each entry saves the previous Zobrist key, move, moving piece, captured piece, castling rights, en passant target and halfmove clock.
 
 The halfmove clock is reset by pawn moves, captures and promotions (including quiet promotions).
 
-This allows fast `make_move()` / `unmake_move()` operations during:
-
-* move generation validation
-* search
-* perft testing
+Search, perft and legacy move validation use `make_move()` and `unmake_move()` to traverse the tree.
 
 ### FEN Support
 
-Implemented:
-
-* `init_from_fen()` → load arbitrary positions
-* `to_fen()` → export current board state
-* `reset()` → reset to starting position
+- `init_from_fen()` → load arbitrary positions
+- `to_fen()` → export current board state
+- `reset()` clears the board and resets counters and rights. Use `init_from_fen(STARTFEN)` for the initial chess position.
 
 ### Zobrist Hashing
 
-The board tracks a full Zobrist hash for each position using:
+The key combines the piece-square keys, castling rights, en passant availability and side to move using XOR.
 
-* piece-square hashes
-* castling rights hashes
-* en passant hashes
-* side-to-move hash
+Search uses the Zobrist key for repetition detection and transposition table lookups. The halfmove and fullmove counters are excluded.
 
-The en passant square is only recorded and hashed when an enemy pawn can actually capture onto it, both after a double pawn push and when loading a FEN. Positions that are identical for all practical purposes therefore always hash identically, which keeps repetition detection and the transposition table correct.
+After a double pawn push or FEN import, the board retains an en passant target if an opposing pawn is adjacent to the pushed pawn. The engine hashes the target only if at least one capture leaves the moving side’s king safe. For instance, a pinned pawn can leave a target in the FEN without changing the repetition key. Polyglot uses its own [hashing rules](#position-and-move-handling).
 
-This is used for transposition tables and repetition detection in search.
+Call `MoveGen::init_movegen()` before loading positions so the attack tables are available for this check.
 
-### Null move support
+### Null Move Support
 
 `make_null_move()` and `unmake_null_move()` have been implemented for use in null move pruning within search.
 
@@ -133,33 +112,15 @@ This is used for transposition tables and repetition detection in search.
 
 ## Move Generation (`movegen.h`)
 
-Uses bitboards and magic bitboards for fast pseudolegal move generation.
+The `movegen` module provides pseudo-legal generation and attack tables. Use `Attacks::generate_legal_fast()` from [attacks.h](../include/attacks.h) for legal moves.
 
-Function `generate_legal(...)` is deprecated due to its expensive use of `make_move(...)` and `unmake_move()` for legality checking. Use `generate_legal_fast(...)` from attacks.h instead.
+### Precomputed Attack Tables
 
-### Precomputed attack tables
-
-For faster move generation, the engine precomputes:
-
-* pawn pushes
-* pawn attacks
-* reverse pawn attacks
-* knight attacks
-* king attacks
-
-This avoids recalculating common attack patterns every move.
-
-The tables need to be initialized by calling `init_movegen()`.
+Call `MoveGen::init_movegen()` once to precompute pawn pushes, pawn attacks, reverse pawn attacks, knight moves, king moves and sliding attack tables.
 
 ### Magic Bitboards
 
-Sliding pieces use **magic bitboards** for fast attack generation:
-
-* bishops
-* rooks
-* queens
-
-Attack lookup flow:
+Bishops and rooks use magic bitboards. Queens combine both attack patterns.
 
 1. Mask relevant occupancy bits
 2. Multiply by magic number
@@ -170,49 +131,23 @@ This is significantly faster than brute-force ray tracing.
 
 ### Incremental Updates
 
-Board occupancies and piece bitboards are updated incrementally during move execution.
+Making and unmaking a move updates the affected piece bitboards and mailbox squares directly. `update_occupancies()` then recomputes both colors’ occupancy masks from the twelve piece bitboards and combines them.
 
-This avoids rebuilding board state from scratch after every move.
+### Legacy Attack Detection
 
-### Attack Detection
+The legacy generator uses `square_attacked()` for castling and king safety. Perft also uses it to count checks. Search calls `Attacks::is_in_check()`, which uses `Attacks::attackers_to()`.
 
-`square_attacked()` checks whether a square is attacked by a given side.
+### Legacy Legal Move Generation
 
-This is heavily used for:
-
-* king safety validation
-* castling legality
-* legal move generation
-* check detection during search
-
-### Legal Move Generation (DEPRECATED)
-
-Perft results match 100%.
-
-Current flow:
-
-`generate_pseudo_legal()`
-→ generates all candidate moves
-
-`generate_legal()`
-→ validates moves by:
-
-* making the move
-* checking king legality
-* unmaking the move
+The deprecated `generate_legal()` calls `generate_pseudo_legal()`, makes each candidate move, checks king safety and unmakes the move. Search and [perft](#perft) use `Attacks::generate_legal_fast()` instead.
 
 ---
 
-## Attacks - Move Generation Extension (`attacks.h`)
+## Attacks and Legal Move Generation (`attacks.h`)
 
 This module extends the move generation system with **precomputed attack analysis and legality helpers**.
 
-It is used to efficiently detect:
-
-* checks
-* pins
-* attacked squares
-* legal move filtering
+The fast generator computes checks, pins and attacked squares before filtering candidate moves.
 
 ### Attack Detection
 
@@ -238,17 +173,15 @@ This structure stores **precomputed board state information** used during move g
 
 It avoids recomputing expensive bitboard queries repeatedly.
 
-Fields:
-
-* `us / them` → side information
-* `kingSq` → king position
-* `occ` → full occupancy bitboard
-* `usOcc / themOcc` → side occupancies
-* `checkers` → pieces currently giving check
-* `pinned` → pinned pieces for the side
-* `danger` → squares attacked by enemy pieces
-* `checkMask` → squares that can block or capture a checker
-* `pinRay[64]` → ray from pinned piece through king
+- `us / them` → side information
+- `kingSq` → king position
+- `occ` → full occupancy bitboard
+- `usOcc / themOcc` → side occupancies
+- `checkers` → pieces currently giving check
+- `pinned` → pinned pieces for the side
+- `danger` covers enemy attacks with the moving king removed from occupancy.
+- `checkMask` → squares that can block or capture a checker
+- `pinRay[64]` restricts each pinned piece to the segment from its king to the pinning slider.
 
 ### Precomputed Ray Tables
 
@@ -257,10 +190,7 @@ extern U64 betweenBB[64][64];
 extern U64 lineBB[64][64];
 ```
 
-Used for fast geometry calculations:
-
-* `betweenBB[from][to]` - squares between two squares
-* `lineBB[from][to]` - full ray line through two squares
+For distinct, aligned squares, `betweenBB[from][to]` excludes both endpoints and `lineBB[from][to]` includes them. Neither mask extends beyond the endpoints. Both are zero for identical or unaligned squares.
 
 ### Initialization
 
@@ -272,26 +202,22 @@ Precomputes ray tables at startup.
 
 ### Legal Move Generation
 
-#### Full legal move generation
+#### Full Legal Move Generation
 
 ```cpp
-void generate_legal_fast(const Board &board, MoveList &list);
+void generate_legal_fast(const Board &board, MoveGen::MoveList &list);
 ```
 
-Generates all legal moves using:
+The fast generator applies pin rays, check masks and precomputed attack data before emitting legal moves.
 
-* pinned piece detection
-* check masks
-* precomputed attack data
-
-Avoids full make/unmake validation by filtering moves upfront.
+En passant needs a separate king safety check. `ep_legal()` removes both pawns from their original squares, places the capturing pawn on the target and tests attacks against the king using the resulting occupancy. This also handles captures that remove a checking pawn.
 
 ---
 
-#### Capture-only generation
+#### Capture-Only Generation
 
 ```cpp
-void generate_captures(const Board& board, MoveList& list);
+void generate_captures(const Board& board, MoveGen::MoveList& list);
 ```
 
 Generates only legal captures.
@@ -304,7 +230,7 @@ Used mainly in quiescence search.
 
 The Šaherator engine supports the Universal Chess Interface protocol, which allows it to communicate with GUI clients such as Arena Chess GUI, Cute Chess, or Lichess bot integrations.
 
-Currently implemented commands:
+### Commands
 
 - `uci`
 - `setoption`
@@ -316,61 +242,47 @@ Currently implemented commands:
 - `stop`
 - `quit`
 
-The engine also supports the following UCI options:
+### UCI Options
 
-- `Ponder` (`check`, default `true`) advertises pondering support.
-- `Hash` (`spin`, default `16`, range `4–512`) sets the transposition table size in megabytes.
-- `OwnBook` (`check`, default `true`) enables or disables opening-book moves.
-- `BookFile` (`string`) selects a Polyglot `.bin` file. The default is `<embedded>` in the default build and `opening-book/komodo.bin` when embedding is disabled.
-- `SyzygyPath` (`string`) selects one or more directories containing Syzygy `.rtbw` and `.rtbz` files. Its default is empty; configure with `-DSAHERATOR_ENABLE_SYZYGY=ON` to default to `<project-root>/tablebases/syzygy-3-5`, independent of the engine's working directory.
+| Option | Type | Default | Behavior |
+| --- | --- | --- | --- |
+| `Ponder` | check | `true` | Honors the `ponder` flag in `go`. A predicted reply can still appear in `bestmove` when disabled. |
+| `Hash` | spin | `16` | Sets the [transposition table](#transposition-table) budget in MB, from 4 to 512. |
+| `OwnBook` | check | `true` | Enables probing of the loaded book. |
+| `BookFile` | string | `<embedded>` | Selects a [Polyglot book](#opening-book-support). Without embedding, the default is `opening-book/komodo.bin`. |
+| `SyzygyPath` | string | `<empty>` | Selects [tablebase directories](#syzygy-endgame-tablebases). The build can supply a default path. |
 
-Examples sent by a UCI GUI:
-
-```
+```text
 setoption name Hash value 256
 setoption name OwnBook value false
-setoption name OwnBook value true
 setoption name BookFile value /path/to/my-book.bin
 setoption name SyzygyPath value /path/to/syzygy
 ```
 
 The transposition table is allocated dynamically at startup using the default hash size. Changing `Hash` stops an active search, resizes the table and clears its previous contents. If the requested allocation fails, the previous table is retained.
 
-Use `setoption name BookFile value <empty>` to unload the current book. In an embedded build, `setoption name BookFile value <embedded>` selects the compiled-in book again. A relative file path is tried from the current working directory, its parent directory, and the project source directory. If the book cannot be loaded, the engine continues with normal search and reports a load error when `BookFile` is changed through UCI.
+The engine loads the selected opening book at startup. Use `setoption name BookFile value <empty>` to unload the current book. In an embedded build, `setoption name BookFile value <embedded>` selects the compiled-in book again. A relative file path is tried from the current working directory, its parent directory, and the project source directory. If the book cannot be loaded, the engine continues with normal search and reports a load error when `BookFile` is changed through UCI.
 
-The book is loaded at engine startup. `OwnBook` only controls whether the loaded book is probed; it does not discard the loaded entries. Changing `BookFile` reloads the selected book.
+Startup initializes Fathom silently. Changing `SyzygyPath` stops any active search and reports the largest supported piece count on success. Use `<empty>` to disable probing.
 
-`SyzygyPath` can be set to `<empty>` to disable tablebases. Fathom loads the tablebase files from the selected path at startup and reports the largest supported piece count. Updating the path stops an active search before replacing the loaded tables.
-
-There is also a small debug command:
-
-\* `d` → prints the current board state and its FEN representation.
+The debug command `d` prints the board and its FEN.
 
 ### Position Parsing
 
-The engine supports both:
+The engine accepts a starting position or a six-field FEN followed by an optional move list.
 
-`position startpos`
+```text
+position startpos moves e2e4 e7e5 g1f3
+position fen k3r3/8/8/3pP3/8/8/8/4K3 w - d6 0 2
+```
 
-and
+The parser reports illegal moves on standard error, skips them and continues from the last valid position.
 
-`position fen ...`
-
-After loading the position, it can also parse move sequences:
-
-`position startpos moves e2e4 e7e5 g1f3`
-
-Moves are validated by generating all legal moves and matching them against UCI notation.
-
-This ensures that illegal moves are rejected rather than corrupting board state. Invalid moves are reported to the error output.
-
-### **Move Conversion**
+### Move Conversion
 
 `move_to_string()` converts internal move encoding into standard UCI notation.
 
 `parse_move()` converts UCI move notation into the engine's internal move representation by generating legal moves and matching the supplied string.
-
-Examples:
 
 - `e2e4`
 - `e7e8q` (promotion)
@@ -379,47 +291,27 @@ If a move cannot be matched against the legal move list, `parse_move()` returns 
 
 ### Perft
 
-`go perft <depth>`
+Run `go perft <depth>` with a positive depth. It runs synchronously on the UCI thread. Each root move gets a node count and final-ply counts for captures, en passant captures, castling, promotions and checks. The summary includes totals, elapsed time and nodes per second.
 
-Runs the perft search against the current position.
+These checks matched Stockfish for every root move.
 
-Uses the UCI thread, so it freezes inputs until the search is finished.
+| Position | Depth | Nodes |
+| --- | ---: | ---: |
+| Starting position | 5 | 4,865,609 |
+| Kiwipete | 4 | 4,085,603 |
 
-Prints divided stats for each root move:
-- Total nodes
-- Captures
-- En passants
-- Castles
-- Promotions
-- Checks
-
-Also measures time and calculates Nodes per Second.
+```text
+position startpos
+go perft 5
+position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1
+go perft 4
+```
 
 ### Search Integration
 
-Search runs in a separate worker thread while UCI communication remains responsive on the main thread.
+The UCI thread starts a worker that calls `Search::find_best_move_uci()`. The worker prints `bestmove <move>`, optionally followed by `ponder <reply>`. It prints `bestmove 0000` when the root has no legal move.
 
-When the GUI sends:
-
-`go`
-
-the engine calls:
-
-`Search::find_best_move_uci()`
-
-The worker thread returns:
-
-`bestmove <move>`
-
-If a ponder move is available, it is also included:
-
-`bestmove <move> ponder <move>`
-
-If no best move is available, the engine returns:
-
-`bestmove 0000`
-
-While searching, the engine prints a UCI `info` line after every completed iteration:
+Each completed iteration produces a UCI `info` line.
 
 `info depth <d> score cp <n> time <ms> nodes <n> nps <n> pv <moves...>`
 
@@ -427,11 +319,9 @@ Forced mates are reported as `score mate <n>` (negative when the engine is being
 
 Responses written by the UCI thread are protected by a mutex to prevent concurrent writes to standard output. Search `info` lines are written directly by the search thread and are flushed after every line.
 
-While pondering or during `go infinite`, `bestmove` is withheld until `stop` or `ponderhit` arrives, as the UCI protocol requires, even if the search finishes earlier (for example at the maximum depth or on a tablebase hit).
+During a ponder search, `ponderhit` resumes normal timing and `stop` ends the search. In infinite mode the worker waits for `stop` before returning a move, even after a book hit, a tablebase hit or the final iteration. A `ponderhit` leaves infinite mode active.
 
 ### Time Control Commands
-
-The `go` command supports several search parameters:
 
 | Parameter         | Purpose                                               |
 | ----------------- | ----------------------------------------------------- |
@@ -451,25 +341,13 @@ The complete time control is also stored by search so that the budget can be rec
 
 ### Pondering
 
-The engine supports the UCI pondering workflow.
-
-When `go ponder` is received, search starts in a separate thread with normal time cutoffs disabled.
-
-When the GUI sends:
-
-`ponderhit`
-
-the engine recalculates its available time using the stored time control and current position, then disables pondering so normal search deadlines apply.
+With `Ponder` enabled, `go ponder` suspends clock cutoffs. Supply clock values for timed play after [ponderhit](#pondering-integration). A bare `go ponder` also sets infinite mode.
 
 ### Thread Management
 
 Search is executed independently from the main UCI command loop.
 
-The engine uses:
-
-- a dedicated search worker thread
-- a mutex for synchronized UCI output
-- an atomic search-stop mechanism provided by the search module
+The main thread signals the worker through an atomic stop flag. UCI replies use the output mutex described in [search integration](#search-integration).
 
 When a new search starts, any previous search is stopped and joined first.
 
@@ -481,7 +359,7 @@ On `ucinewgame` the active search is stopped, the board is reset and `Search::ne
 
 ### Initialization
 
-At startup, the UCI loop initializes the engine's required subsystems:
+The UCI loop initializes these subsystems at startup.
 
 - move generation tables
 - attack and between-square tables
@@ -492,27 +370,15 @@ At startup, the UCI loop initializes the engine's required subsystems:
 
 The board is then initialized to the standard starting position.
 
-### Opening Book Support
-
-The `opening_book.h` / `opening_book.cpp` module reads Polyglot opening books (`.bin` files) and handles book loading, Polyglot position hashing, move conversion, and weighted move selection independently of the engine's normal Zobrist hash and packed move format.
-
-### Syzygy Endgame Tablebases
-
-The `tablebase.h` / `tablebase.cpp` module integrates Fathom to access external Syzygy endgame tablebases.
-
-Tablebase configuration is managed through the `SyzygyPath` UCI option.
-
-For more details, see the dedicated **Syzygy Endgame Tablebases** section.
-
 ---
 
 ## Opening Book Support
 
 The `opening_book.h` / `opening_book.cpp` module reads Polyglot opening books (`.bin` files) and handles book loading, Polyglot position hashing, move conversion, and weighted move selection independently of the engine's normal Zobrist hash and packed move format.
 
-### Polyglot file format
+### Polyglot File Format
 
-Each record is 16 bytes, with multi-byte fields stored in big-endian order:
+Each 16-byte record stores multi-byte fields in big-endian order.
 
 | Field        | Size    |
 | ------------ | ------- |
@@ -521,41 +387,36 @@ Each record is 16 bytes, with multi-byte fields stored in big-endian order:
 | Move weight  | 2 bytes |
 | Learn value  | 4 bytes |
 
-The file must contain complete records and be sorted by position key. Invalid, unsorted, or empty files are rejected. The `learn` value is read as part of each record; move choice is weighted by the record's `weight` field.
+The file must contain complete records and be sorted by position key. Invalid, unsorted, or empty files are rejected. The `learn` value is read as part of each record. Move choice is weighted by the record's `weight` field.
 
-### Position and move handling
+### Position and Move Handling
 
-Polyglot uses its own Zobrist key layout, so the module computes a Polyglot key from the board instead of using the engine's transposition-table key. It decodes Polyglot's compact move into the engine's packed `Move` representation and checks it against the legal moves for the position. This includes handling Polyglot castling moves, which encode the king moving to the rook's square, and promotions. The reverse encoder is also available for converting engine moves to Polyglot move values.
+Polyglot uses its own Zobrist key layout, so the module computes a Polyglot key from the board instead of using the engine's transposition-table key. For en passant, the book key includes the file when a pawn attacks the target, even if the pawn is pinned.
+
+It decodes Polyglot's compact move into the engine's packed `Move` representation and checks it against the legal moves for the position. This includes handling Polyglot castling moves, which encode the king moving to the rook's square, and promotions. The reverse encoder is also available for converting engine moves to Polyglot move values.
 
 For a matching position, the module ignores zero-weight or illegal book moves and makes a random weighted choice among the remaining legal moves. If there is no matching position or no usable move, search proceeds normally.
 
-### Search behavior
+### Search Behavior
 
 At the beginning of `Search::find_best_move_uci()`, after the root tablebase probe and before iterative deepening, the engine probes the book. If the book returns a move that is also among the position's legal moves, it returns that move immediately. If book use is disabled, the position has no usable entry, or the move is not legal, the normal search runs.
 
-### Runtime book selection through UCI
+### Runtime Book Selection through UCI
 
-The UCI options are:
+Changing `BookFile` replaces the selected book. Setting `OwnBook` to `false` leaves its entries in memory.
 
-| Option     | Type   | Default                                   | Purpose                                                                                                                                 |
-| ---------- | ------ | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `OwnBook`  | check  | `true`                                    | Enable or disable book probing while retaining loaded book data.                                                                        |
-| `BookFile` | string | `<embedded>` or `opening-book/komodo.bin` | Load a Polyglot book from the given path, unload it with `<empty>`, or select the embedded book with `<embedded>` in an embedded build. |
-
-Example:
-
-```
-setoption name BookFile value /home/user/chess/my-book.bin
-setoption name OwnBook value false
+```text
+setoption name BookFile value "/home/user/chess/my book.bin"
+setoption name OwnBook value true
 ```
 
 Paths containing spaces may be surrounded with double quotes. To load another book, set `BookFile` to its path. The engine stops an active search before applying either option.
 
-### Build-time embedding
+### Build-Time Embedding
 
-Embedding is enabled by default. Configure a separate build directory to select a different book:
+Embedding is enabled by default. Configure a separate build directory to select a different book.
 
-```
+```sh
 cmake -S . -B build-embedded \
   -DCMAKE_BUILD_TYPE=Release \
   -DSAHERATOR_EMBED_OPENING_BOOK=ON \
@@ -569,17 +430,21 @@ cmake --build build-embedded --config Release
 
 ## Syzygy Endgame Tablebases
 
-Saherator uses the Fathom probe library to read external Syzygy tablebase files. Tablebase data is not embedded in the executable. Syzygy is off by default: configure with `-DSAHERATOR_ENABLE_SYZYGY=ON` to default to `<project-root>/tablebases/syzygy-3-5`, based on the project source location recorded at build time, so Cute Chess can launch the engine from its build directory or another working directory. If the executable is moved away from the source checkout, set `SyzygyPath` explicitly. The tablebase folder is ignored by Git because the complete 3–5-piece set is approximately 1 GB.
+Šaherator always links Fathom. The default `SyzygyPath` is empty. Set it at runtime in any build, or configure with `-DSAHERATOR_ENABLE_SYZYGY=ON` to start with `<project-root>/tablebases/syzygy-3-5` from the build-time source checkout. Tablebase files stay external and are ignored by Git. Use an absolute path when moving the executable or launching from a different working directory.
 
-Set the UCI option to the directory containing the `.rtbw` (WDL) and `.rtbz` (DTZ) files:
+Set the UCI option to the directory containing the `.rtbw` (WDL) and `.rtbz` (DTZ) files.
 
-```
+```text
 setoption name SyzygyPath value tablebases/syzygy-3-5
 ```
 
-Use `setoption name SyzygyPath value <empty>` to disable tablebases. A colon-separated path list is supported on Unix-like systems; use semicolons on Windows when combining directories.
+Use `setoption name SyzygyPath value <empty>` to disable tablebases. A colon-separated path list is supported on Unix-like systems. Use semicolons on Windows when combining directories.
 
-At the root, Fathom's root probe returns a tablebase-approved move and WDL result, using DTZ data when available to account for the 50-move rule. Inside search, WDL probes are used when the position has no castling rights, contains no more pieces than the loaded set supports, and the halfmove clock is zero. Positions with castling rights or unavailable table files continue through normal search. Tablebase wins and losses use decisive search scores, adjusted by ply so that faster wins are preferred; cursed wins and blessed losses are treated as draws. Probes are skipped when the side to move is in check, and WDL results are cached in the transposition table so repeated visits do not probe the files again.
+At the root, Fathom can probe even in check. A successful probe supplies a legal move and a win, draw or loss result, using DTZ data to account for the fifty-move rule. Castling rights, too many pieces or missing required files prevent a hit.
+
+Inside regular search and quiescence, WDL probes additionally require a zero halfmove clock and a side to move that is out of check. Wins and losses receive decisive scores adjusted by ply. Cursed wins and blessed losses count as draws.
+
+Search stores successful WDL probes as exact entries at depth 100. A matching entry can avoid another probe when [transposition table](#transposition-table) cutoffs are allowed.
 
 Fathom is included under its MIT license in `third_party/fathom`. The Syzygy files themselves remain a separate user-managed download.
 
@@ -587,189 +452,114 @@ Fathom is included under its MIT license in `third_party/fathom`. The Syzygy fil
 
 ## Evaluation (`eval.h`)
 
-The evaluation function uses a **tapered middlegame/endgame system** combined with **piece-square tables and positional heuristics**.
+`Eval::evaluate()` scores a position in centipawns (cp) from the perspective of the side to move. It computes separate middlegame (MG) and endgame (EG) scores and blends them according to the remaining pieces.
 
-The goal is to produce a fast static evaluation that works well with alpha-beta search.
+### Texel Tuning
+
+The piece-square tables and positional weights are based on a Texel fit using 1,009,936 training positions and 113,755 validation positions from depth-10 self-play. Games were split before fitting so that positions from the same game stayed together. The training target combined 60% game result with 40% calibrated search score, both from White's perspective. Validation measured prediction error against game results alone.
+
+Material values and the king attack weights stayed fixed during fitting. Several positional weights were adjusted afterward. The tables below describe the current engine.
 
 ### Material + Piece-Square Tables (PSQT)
 
-Each piece has:
-
-* a base material value (`mgValue`, `egValue`)
-* a positional bonus table (PeSTO-style)
-
-The engine uses **separate middlegame and endgame tables**, then blends them based on game phase.
-
-PSQT tables are:
-
-* pawn
-* knight
-* bishop
-* rook
-* queen
-* king
+[`eval.h`](../include/eval.h) defines the base material values (`mgValue` and `egValue`). [`eval.cpp`](../src/eval.cpp) defines the positional weights and the two piece-square tables for each piece type. At startup, `init_eval()` adds the material values to the square bonuses. White uses the square index directly (`a1 = 0`), and Black uses `sq ^ 56` to mirror the ranks.
 
 ### Game Phase System
 
-The engine tracks game phase dynamically based on piece composition:
-
-Each piece contributes:
-
-```cpp
-pawn   = 0
-knight = 1
-bishop = 1
-rook   = 2
-queen  = 4
-king   = 0
-```
-
-Phase is clamped to:
-
-```cpp
-MAX_PHASE = 24
-```
-
-This is used for tapered evaluation between middlegame and endgame.
+Each knight or bishop contributes 1 phase point, each rook 2 and each queen 4. Pawns and kings contribute none. The engine sums both sides' contributions and caps the result at 24.
 
 ### Tapered Evaluation
 
-Final score is computed as:
-
-```
-score = (mg * phase + eg * (MAX_PHASE - phase)) / MAX_PHASE
+```cpp
+int score = (mg * phase + eg * (MAX_PHASE - phase)) / MAX_PHASE;
 ```
 
-This allows the engine to smoothly transition between:
-
-* middlegame evaluation (king safety, mobility, activity)
-* endgame evaluation (passed pawns, pawn advancement, king activity)
+At phase 24 only the MG score contributes. At phase 12 the scores have equal weight. At phase 0 only the EG score contributes. The tables below give each term's contribution in cp before blending and halfmove-clock scaling.
 
 ### Pawn Structure
 
-Pawn evaluation includes:
+| Term | Applied to | MG | EG |
+| --- | --- | ---: | ---: |
+| Doubled | Each extra pawn on a file | −12 | −18 |
+| Isolated | Each pawn with no friendly pawn on either adjacent file | −13 | −9 |
+| Connected | Each pawn defended by a friendly pawn | +13 | +9 |
+| Phalanx | Each pawn with a friendly pawn beside it on the same rank | +5 | +5 |
 
-#### Doubled pawns
+#### Passed Pawns
 
-Penalizes multiple pawns on the same file.
-Stronger penalty in endgame, weaker in middlegame.
+A pawn is passed if its precomputed mask contains no enemy pawn. The mask covers the squares ahead on its own file and both adjacent files. Relative rank counts from the pawn's own side, so a black pawn on e2 is on its relative seventh rank.
 
-#### Isolated pawns
+| Relative rank | 2nd | 3rd | 4th | 5th | 6th | 7th |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| MG bonus | 4 | 4 | 8 | 25 | 56 | 80 |
+| EG bonus | 0 | 6 | 34 | 58 | 97 | 85 |
 
-A pawn is considered isolated if no friendly pawns exist on adjacent files.
-Penalty is applied per pawn.
+The EG rank bonus peaks on the sixth rank. The pawn's piece-square value also changes when it advances, so the rank bonus alone cannot tell you how the engine scores the push.
 
-#### Connected pawns
-
-Rewards pawns that are defended by another friendly pawn, and pawns standing side by side (phalanx).
-
-#### Passed pawns
-
-A pawn is considered passed if no enemy pawns exist in its forward passed-pawn mask.
-Bonus increases as the pawn advances:
-
-* small early bonus
-* very large bonus near promotion
-* additional bonus for pawn support and for a clear path to promotion
-* reduced by a quarter when the square in front of the pawn is occupied by an enemy piece (a blockade)
-
-### Pawn Masks
-
-The engine precomputes **passed pawn masks** for each square:
-
-* squares in front of a pawn
-* adjacent files included
-* used for fast passed pawn detection
-
-This avoids recomputing pawn structure dynamically during evaluation.
+- A friendly pawn defending the passer adds 20 MG / 2 EG on top of the connected-pawn bonus.
+- An unobstructed file ahead of the passer adds 2 MG / 21 EG.
+- An enemy piece immediately ahead subtracts one quarter of the rank bonus, rounded down separately for MG and EG.
 
 ### Piece Mobility
 
-Knights, bishops, rooks and queens receive bonuses based on the number of available squares they attack.
+Safe mobility counts attacked squares after excluding friendly pieces and squares controlled by enemy pawns. Each qualifying square contributes the following bonus.
 
-* friendly occupied squares are excluded
-* squares attacked by enemy pawns are excluded (safe mobility)
-* greater mobility generally receives a higher bonus
+| Piece | MG | EG |
+| --- | ---: | ---: |
+| Knight | 5 | 6 |
+| Bishop | 4 | 6 |
+| Rook | 2 | 5 |
+| Queen | 1 | 7 |
 
-This rewards active piece placement and control of the board.
+For example, ten safe squares for a queen contribute 10 cp to the MG score and 70 cp to the EG score.
 
 ### Piece Outposts
 
-Knights and bishops are rewarded for occupying advanced outpost squares (4th to 6th rank from their side).
-An outpost must:
-
-* be supported by a friendly pawn
-* be impossible to challenge by an enemy pawn, now or later: no enemy pawn may stand on an adjacent file ahead of the piece
-
-This rewards stable, advanced minor-piece positions.
+A knight or bishop qualifies on its relative fourth through sixth ranks if a friendly pawn defends it and no enemy pawn stands ahead of it on either adjacent file. The bonus is 23 MG / 16 EG for a knight and 23 MG / 12 EG for a bishop.
 
 ### Rook Activity
 
-Rooks are rewarded for file and rank activity:
+| Term | Condition | MG | EG |
+| --- | --- | ---: | ---: |
+| Open file | No pawns on the file | 28 | 4 |
+| Semi-open file | Only enemy pawns on the file | 11 | 15 |
+| Seventh rank | White rook on rank 7 or black rook on rank 2 | 4 | 37 |
 
-#### Open file
-
-No pawns on the file - highest bonus
-
-#### Semi-open file
-
-Only enemy pawns present - smaller bonus
-
-#### Seventh rank
-
-Rooks occupying the seventh rank receive an additional bonus.
-This encourages rooks to occupy active lines and penetrate the opponent's position.
+The file bonuses are mutually exclusive. The seventh-rank bonus stacks with either one. For example, a rook on a semi-open file on its seventh rank receives 15 MG / 52 EG before mobility and piece-square terms.
 
 ### Bishop Pair
 
-If a side has two bishops:
-
-* bonus in middlegame
-* slightly larger bonus in endgame
-
-This reflects long-term diagonal dominance.
+A side with at least two bishops receives a single bonus of 20 MG / 55 EG.
 
 ### Endgame Scaling
 
-Two adjustments reduce the value of advantages that are unlikely to convert:
+Two adjustments reduce the value of advantages that are unlikely to convert.
 
-#### Opposite-colored bishop endings
+#### Opposite-Colored Bishop Endings
 
 When each side has exactly one bishop, the bishops stand on opposite-colored squares, and there are no knights, rooks or queens, the endgame score is halved.
 These positions are notoriously drawish even with extra pawns.
 
-#### Fifty-move rule
+#### Fifty-Move Rule
 
-The final score is scaled by `(200 - halfmove) / 200`, with the halfmove clock capped at 100. The closer the game is to a fifty-move draw, the less any advantage is worth.
+Before adding tempo, the engine computes `score * (200 - clock) / 200`, with the halfmove clock capped at 100. The closer the game is to a fifty-move draw, the less any advantage is worth.
 This pushes the search toward progress (pawn moves, captures) instead of shuffling.
 
 This scaling is not part of the position hash, so a transposition table entry reached with a different clock value can be slightly off. This is a deliberate trade-off.
 
-### King Safety (middlegame score only)
+### King Safety (Middlegame Only)
 
-King safety is evaluated using two components:
+#### Pawn Shield
 
-#### Pawn shield
+While the opponent has a queen, the engine checks the king's file and each adjacent file. A friendly pawn one rank ahead contributes +8 cp. If that square exists but lacks a friendly pawn, the penalty is 17 cp. A friendly pawn two ranks ahead independently adds 6 cp. A file with only the farther pawn therefore scores −11 cp.
 
-Evaluates friendly pawns directly in front of the king (and its two neighboring files):
+#### Enemy Attack Pressure
 
-* a pawn one rank ahead gives a bonus, a missing one gives a small penalty
-* a pawn two ranks ahead gives a smaller extra bonus
-* only counted while the opponent still has a queen
-
-#### Enemy attack pressure
-
-Enemy pieces attacking the king zone contribute to king danger.
-
-* actual piece attack maps are used
-* stronger attacking pieces contribute more pressure
-* multiple attacking pieces increase the danger
-
-This provides a more positionally accurate approximation of attacking pressure than simple piece-to-king distance.
+The king zone includes the king's neighboring squares and up to three squares two ranks ahead. Danger starts when at least two enemy pieces attack the zone. Their attack units depend on piece type and the number of squares hit. The penalty grows quadratically with total attack units, is halved if the attacker has no queen and is capped at 120 cp.
 
 ### Evaluation Flow
 
-The evaluation runs in the following order:
+The evaluator applies these steps in order.
 
 1. Piece loop (material + PSQT + phase)
 2. Attack-map construction
@@ -785,78 +575,57 @@ The evaluation runs in the following order:
 
 ### Side to Move Adjustment
 
-The evaluation is accumulated from White's perspective and converted to the side-to-move perspective at the end.
-
-A tempo bonus is also awarded to the side to move.
+The engine accumulates scores from White's perspective. After scaling for the halfmove clock, it flips the sign if Black is to move and adds a **2 cp tempo bonus**.
 
 ```cpp
-return (board.stm == WHITE ? score : -score) + TEMPO;
+return (board.stm == WHITE ? score : -score) + tempo;
 ```
 
-This ensures evaluation is always from the perspective of the side to move, where a positive score is favorable.
+### Evaluation Roadmap
 
-### Future Improvements
+- backward pawn evaluation
+- hanging-piece detection
+- more advanced pawn structure evaluation
+- further king safety improvements
 
-Potential upgrades include:
-
-* backward pawn evaluation
-* hanging-piece detection
-* more advanced pawn structure evaluation
-* further king safety improvements
-* evaluation parameter tuning (Texel tuning)
-
-* note: a static insufficient-material draw rule (bare kings or a lone minor piece) was tried and measured about -10 Elo in SPRT, so it was removed.
+A static insufficient-material draw rule (bare kings or a lone minor piece) was tried and measured about -10 Elo in SPRT, so it was removed.
 
 ---
 
 ## Search (`search.h`)
 
-The search module is responsible for exploring the game tree and finding the best move within a given time or depth constraint.
-
-It is built around a **Negamax alpha-beta framework with principal variation search (PVS)**, extended with modern pruning, reduction and ordering techniques:
-
-- transposition table acceleration (2-way buckets)
-- move ordering (TT move, captures, killers, history)
-- pruning (null move, reverse futility, futility, late move pruning)
-- late move reductions and internal iterative reduction
-- quiescence stabilization with check evasions
-- iterative deepening with aspiration windows
-- Syzygy tablebase and opening book probing
-
-This allows for **fast cutoff-heavy search behavior while maintaining tactical stability**.
+Šaherator combines iterative deepening, negamax alpha-beta and principal variation search (PVS). Move ordering and selective pruning reduce the tree. Quiescence handles tactical continuations at the depth limit.
 
 ### Core Search Architecture
 
-Main entry point used by the UCI layer:
+The UCI worker calls the search entry point.
 
+```cpp
+SearchResult find_best_move_uci(Board &board, int maxDepth = MAX_SEARCH_DEPTH);
 ```
-find_best_move_uci(Board &board, int maxDepth = MAX_SEARCH_DEPTH)
-```
 
-`MAX_SEARCH_DEPTH` (64) is the default and maximum iteration depth.
+`MAX_SEARCH_DEPTH` (64) is the default iteration limit. An explicit `go depth N` overrides it. Recursive search separately guards against reaching 200 plies from the root or exhausting the board history.
 
-A search proceeds in this order:
+The worker follows this sequence.
 
 1. If the root has no legal moves, a null move is returned with a mate or stalemate score.
 2. Root tablebase probe (Fathom). A hit returns the tablebase move immediately.
 3. Opening book probe. The book move must be among the legal moves, otherwise it is ignored.
-4. If there is exactly one legal move and a clock is running, it is played immediately.
+4. With one legal move, ordinary clock-based play returns it immediately. Fixed `movetime` and depth-only searches skip this shortcut.
 5. Iterative deepening (see below).
 6. If no iteration produced a move (search stopped almost instantly), the first legal move is returned instead of a null move.
 7. The ponder move is taken from the principal variation and validated against the legal moves.
-8. While pondering or in `go infinite`, the function waits for `stop` or `ponderhit` before returning, as UCI requires.
+8. The UCI wrapper observes the [ponder and infinite search rules](#search-integration) before returning, including on early exits.
 
 The search returns the best result found, which is normally the last completed iteration (see **Root Search** for when a partial iteration is used).
 
 ### Negamax Search
 
-```
-negamax(Board &board, int depth, int alpha, int beta)
+```cpp
+int negamax(Board &board, int depth, int alpha, int beta);
 ```
 
-Core recursive function of the engine. It is a thin wrapper around an internal search node function that also tracks whether a null move is allowed.
-
-Features:
+`negamax()` calls the recursive `search_node()` with null moves enabled. The recursive function tracks whether the previous move was a null move.
 
 - alpha-beta pruning with PVS
 - transposition table cuts (non-PV nodes only)
@@ -870,7 +639,7 @@ Features:
 - late move reductions (LMR)
 - repetition + 50-move rule detection
 
-Order of work inside a node:
+Each regular search node follows this sequence.
 
 1. `depth <= 0` goes straight to quiescence.
 2. Guards against exceeding the board history or search ply limits.
@@ -885,29 +654,27 @@ Order of work inside a node:
 
 A node is a **PV node** when its window is wider than one point. Pruning and TT cutoffs are generally disabled in PV nodes to keep exact scores and principal variations intact.
 
-The search is fail-soft: nodes return the best score found even when it lies outside the window.
+In fail-soft search, nodes can return the best score found even when it lies outside the window.
 
 The "improving" flag is true when the static evaluation is higher than it was two plies earlier. It makes pruning and reductions slightly more or less aggressive.
 
 ### Quiescence Search
 
-```
-quiescence(Board &board, int alpha, int beta)
+```cpp
+int quiescence(Board &board, int alpha, int beta);
 ```
 
-Used when depth reaches zero. Prevents the horizon effect by resolving captures.
-
-Includes:
+At depth zero, quiescence reduces the horizon effect by exploring captures and legal check evasions.
 
 - repetition and 50-move draw detection
 - TT and tablebase probing
 - stand-pat evaluation
-- per-move delta pruning (captured piece value + 200 margin; promotions and in-check nodes exempt)
+- per-move delta pruning (captured piece value + 200 margin, excluding promotions and in-check nodes)
 - capture ordering (MVV-LVA)
 
-When the side to move is **in check**, there is no stand-pat: every legal evasion is searched, and a checkmate is detected if none exist.
+When the side to move is **in check**, the engine skips stand-pat and generates all legal evasions. An empty move list means checkmate.
 
-Known limitation: quiet promotions are not searched because `generate_captures()` does not produce them.
+Outside check, `Attacks::generate_captures()` omits quiet promotions. In check, the full legal generator includes quiet promotions that evade the check.
 
 ### Transposition Table
 
@@ -917,7 +684,7 @@ The table is allocated at startup and its size can be configured through the `Ha
 
 Supported sizes range from **4 MB to 512 MB**, with a default of **16 MB**.
 
-Each entry stores:
+Each 16-byte entry contains five fields.
 
 - position key
 - best move
@@ -927,9 +694,9 @@ Each entry stores:
 
 Entries are grouped into **buckets of two adjacent slots** inside the same array.
 
-The total number of entries depends on the allocated memory and the size of `TTEntry`. The number of buckets is rounded down to a power of two, allowing fast indexing through a bitmask.
+The total number of entries depends on the allocated memory and the size of `TTEntry`. The number of buckets is rounded down to a power of two, allowing fast indexing through a bitmask. For example, requesting 100 MB yields 64 MiB of entries.
 
-Replacement strategy:
+#### Replacement Strategy
 
 - slot 0 is depth-preferred
 - slot 1 is always-replace
@@ -942,22 +709,22 @@ The table is resized through `Search::resize_tt()`. Resizing allocates a new tab
 
 `Search::new_game()` clears the transposition table, killer moves and history. It is called on `ucinewgame`.
 
-Used for:
+#### Uses
 
 - pruning repeated positions (non-PV nodes)
 - move ordering
 - extracting the principal variation and ponder move
 
-Mate and tablebase scores are stored relative to the node (adjusted by ply) and converted back when read. Tablebase hits are stored at a very high depth so they are reused instead of being probed again.
+Mate and tablebase scores are stored relative to the node and converted back when read. Regular search permits score cutoffs only at non-PV nodes with sufficient stored depth. Quiescence can use matching bounds even with a full window. See [Syzygy](#syzygy-endgame-tablebases) for WDL caching.
 
 ### Move Ordering
 
 Moves are scored once per node and selected one at a time (selection step), which is cheaper than sorting because most nodes cut off within the first few moves.
 
-Priority:
+The engine tries moves in descending priority.
 
 1. transposition table move
-2. queen promotions (captures first)
+2. queen promotions (capturing a pawn ties with a quiet queen promotion)
 3. captures (MVV-LVA by piece type)
 4. killer moves
 5. quiet moves by history score
@@ -970,18 +737,13 @@ Killer moves are stored per ply.
 History is stored per side and from-to square pair.
 
 - Quiet moves that cause a beta cutoff receive a bonus (depth², capped).
-- Quiet moves searched before the cutoff receive the same amount as a malus.
+- On a quiet cutoff, up to 64 earlier quiet moves receive the same amount as a malus.
 - Updates use gravity normalization so values stay bounded.
 - Between searches the table is halved (aged) rather than cleared.
 
 ### Killer Moves
 
-Two killer moves are stored per ply:
-
-- non-capture moves that cause beta cutoffs
-- prioritized in future searches at the same ply
-
-They are cleared at the start of each search.
+Each ply stores up to two quiet moves that caused beta cutoffs. Captures and promotions are excluded. Search prioritizes these moves at other nodes on the same ply and clears the slots at the start of the next search.
 
 ### Reverse Futility Pruning
 
@@ -993,7 +755,7 @@ Used to avoid spending time on positions that are already evaluated as significa
 
 ### Null Move Pruning
 
-Applied in non-PV, non-check nodes with depth 3 or more, when the static evaluation is at least beta and the side to move has non-pawn material.
+Applied in non-PV, non-check nodes with depth 3 or more, when beta is outside the mate and tablebase ranges, the static evaluation is at least beta and the side to move has non-pawn material.
 
 The reduction is `3 + depth / 4 + min((eval - beta) / 200, 3)`.
 
@@ -1005,16 +767,16 @@ At depth 4 or more, when no transposition table move exists, the node is searche
 
 ### Late Move Pruning and Futility Pruning
 
-Both apply only to quiet, non-checking moves, after the first move, in non-PV nodes that are not in check.
+Both apply only to quiet, non-checking moves after the first move, at non-PV nodes outside check. Both require a best score above the tablebase loss range. Futility pruning also requires alpha outside the decisive score ranges.
 
-- **Late move pruning** (depth 6 or less): skips quiet moves beyond `3 + depth²` (half that when not improving).
-- **Futility pruning** (depth 3 or less): skips quiet moves when `eval + 120 + 90 * depth <= alpha`.
+- **Late move pruning** at depth 6 or less skips quiet moves beyond `3 + depth²` (half that when not improving).
+- **Futility pruning** at depth 3 or less skips quiet moves when `eval + 120 + 90 * depth <= alpha`.
 
 ### Late Move Reductions (LMR)
 
 Moves searched later in move ordering are searched at reduced depth.
 
-Conditions:
+A move qualifies for a reduction under the following conditions.
 
 - not a capture or promotion
 - does not give check
@@ -1023,20 +785,18 @@ Conditions:
 
 The base reduction comes from a logarithmic table of depth and move number. It is reduced in PV nodes, for killer moves and for moves with a good history score, and increased when the position is not improving. It never reduces the search below depth 1.
 
-If the reduced search improves alpha, a full-depth null-window re-search follows. In PV nodes a full-window re-search is done if the move is still between alpha and beta. Moves searched without a reduction are not searched twice.
+If a reduced search beats alpha, the engine repeats the null-window search at full depth. Independently, PVS uses a full-window re-search when the full-depth score falls strictly between alpha and beta. This can happen even without a reduction.
 
 ### Check Extensions
 
-If a move gives check, its search depth is increased by 1.
-
-The extension is bounded: it only applies while the distance from the root is less than twice the current iteration depth, which prevents runaway check sequences.
+Below the root, a checking move receives one extra ply while the parent node is fewer than twice the current iteration depth away from the root. The root move loop always starts its children at `depth - 1`.
 
 ### Aspiration Windows
 
-At the root, each iteration after the first starts with a narrow window (±20) around the previous score:
+At the root, each iteration after the first starts with a narrow window (±20) around the previous score.
 
-- if the score falls below the window, alpha is lowered and the root is re-searched
-- if the score rises above it, beta is raised and the root is re-searched (the proven move is searched first)
+- if the score is at or below alpha, alpha is lowered and the root is re-searched
+- if the score is at or above beta, beta is raised and the root is re-searched (the proven move is searched first)
 - the window grows on every failure, up to a full window
 - otherwise the result is accepted
 
@@ -1044,7 +804,7 @@ This improves efficiency in stable positions.
 
 ### Repetition & Draw Detection
 
-Search terminates branches early if:
+Search scores a branch as drawn under any of these conditions.
 
 - a position repeats **inside the search tree** (a single repetition is treated as a draw)
 - a position from before the root occurs for the third time (three-fold repetition)
@@ -1052,78 +812,45 @@ Search terminates branches early if:
 
 The repetition scan only looks back as far as the halfmove clock allows, stays inside the stored history, and does not cross null moves.
 
-Because of this, the en passant square is only recorded when a capture is actually possible (see Board), otherwise identical positions would hash differently and repetitions would be missed.
+The [Zobrist key](#zobrist-hashing) distinguishes an en passant target only when it changes the legal moves.
 
 ### Mate and Tablebase Scores
 
 Mate scores are stored as large bounded values and adjusted by `board.ply` so that faster mates are preferred. Tablebase wins and losses use a slightly lower base value, also adjusted by ply.
 
-Scores are converted to root-relative form for output: `score mate N` for forced mates, `score cp N` otherwise.
+UCI reports forced mates in moves relative to the root as `score mate N`. Other scores use `score cp N`.
 
-On timed searches the engine stops deepening once a mate has been proven and the search depth has passed its length.
+In timed play outside pondering, a completed iteration can end the search early when `depth >= matePlies + 2` for a forced mate in either direction.
 
 ### Time Management Integration
 
-Search is time-controlled via:
-
-- `allocatedTimeMs` (hard limit) and a separate soft limit
-- `stopSearch` flag
-- periodic time checks (every ~2048 nodes)
-- adaptive soft deadline based on search instability
-
-The time manager supplies a nominal time for the move. Search derives two deadlines from it:
-
-- **hard deadline**: the search stops immediately when reached. In clock-based play it is up to 3x the nominal time, capped at a quarter of the remaining clock. For `go movetime` it is the requested time minus a small safety margin.
-- **soft deadline**: no new iteration is started once it is reached. It starts at the nominal time and is scaled between about 75% (stable) and 170% (unstable) after each iteration. For `go movetime` it equals the hard deadline.
-
-Search instability is measured using:
-
-- changes in the best root move
-- significant evaluation swings between iterations
-- aspiration window re-searches
-
-Unstable positions are allowed more time, while stable positions can stop earlier.
-
-Before starting an iteration, search predicts its duration from a smoothed growth factor (iterations shorter than 2 ms are ignored) and skips it if a fraction of the predicted cost would no longer fit before the soft deadline. Because partial iterations are usable, fixed `movetime` searches keep going until the deadline.
-
-Pondering mode disables time cutoff checks. The stop flag is re-armed by `Search::set_time_control()`, which the UCI thread calls after the previous search was joined, so a `stop` arriving right after `go` is never lost.
+Search checks the hard deadline during recursion and the soft deadline between iterations. See [time management](#search-time-management) for the limits and [root search](#root-search) for interrupted iterations.
 
 ### Iterative Deepening
 
-Search runs depth by depth:
-
-```
-depth 1 → quick best guess
-depth 2 → refinement
-depth 3 → refinement
-...
-```
-
-Each iteration improves move ordering for the next one.
-
-After every completed iteration the engine prints a UCI `info` line with depth, score, time, nodes, nodes per second and the principal variation (built from the transposition table and validated move by move).
+Search starts at depth 1 and uses each completed iteration’s best move to order the next. The [UCI worker](#search-integration) reports the score and a validated principal variation of up to 32 plies.
 
 ### Root Search
 
-```
-search_root()
+```cpp
+static SearchResult search_root(Board &board, int depth, int alpha, int beta);
 ```
 
-Handles:
+The root loop performs four tasks.
 
 - full move list generation
 - ordering with the previous iteration's best move first (the root is never stored in the TT)
-- PVS: first move with a full window, others with a null window and re-search
+- PVS with a full window for the first move and a null window for later moves, followed by a full-window re-search when needed
 - evaluating each root move via negamax
 
 A **partially completed iteration** is used when search is stopped mid-iteration, but only if it found a move that genuinely beat the window, or if an earlier aspiration pass already proved a move. Otherwise the previous iteration's result is kept.
 
 Root move information is also used by time management to estimate position complexity.
 
-### Future Improvements
+### Search Roadmap
 
 - static exchange evaluation (SEE) for capture ordering and pruning
-- quiet promotions in quiescence search
+- quiet promotions outside check in quiescence search
 - transposition table entry aging and prefetching
 - staged move generation
 - tuning of pruning and reduction margins
@@ -1138,17 +865,15 @@ Root move information is also used by time management to estimate position compl
 
 This module handles how much time the engine should spend per move based on UCI time controls and the characteristics of the current position.
 
-UCI gives time --> timeman allocates budget --> iterative deepening search runs --> search monitors time and instability --> stops safely --> returns best completed depth result.
+The time manager computes a nominal budget. Search adjusts its deadlines as iterations finish and may retain a [partial result](#root-search) if interrupted.
 
 ### TimeControl
 
-```
+```cpp
 struct TimeControl {...};
 ```
 
 Represents time data from UCI `go` command.
-
-Stores:
 
 - remaining time for both sides (`wtime / btime`)
 - increment for both sides (`winc / binc`)
@@ -1158,38 +883,28 @@ Stores:
 
 ### Time Allocation
 
-```
+```cpp
 int allocate_time(const Board& board, const TimeControl& tc);
 ```
 
-Returns how many milliseconds the engine should think for the current move.
+The function reserves 100 ms plus 2.5% of the remaining clock, capped at 2 seconds and limited to leave at least 1 ms available. The minimum allocation is 20 ms when the spendable time permits.
 
-This function:
+With no explicit `movestogo`, the material phase gives an estimated 40 moves remaining in the starting position and 18 in a simplified endgame. The base allocation divides the spendable clock by that estimate or by the supplied move count.
 
-- Uses remaining clock time (`wtime / btime`)
-- Adds a portion of increment (`winc / binc`)
-- Adjusts allocation based on game phase
-- Uses an estimated number of remaining moves when `movestogo` is not provided
-- Respects `movestogo` when supplied
-- Keeps a safety reserve to reduce the risk of flagging
-- Uses a minimum thinking time when sufficient clock time is available
+| Remaining clock | Fraction of increment |
+| --- | ---: |
+| Up to 10 seconds | 95% |
+| Over 10 through 30 seconds | 90% |
+| Over 30 and under 300 seconds | 75% |
+| 300 seconds or more | 80% |
 
-Game phase is estimated from remaining material:
-
-- opening → more conservative allocation
-- middlegame → larger allocation
-- endgame → adjusted allocation based on the estimated remaining game length
-
-Increment usage is adjusted according to the remaining clock:
-
-- lower clocks use a more conservative increment factor
-- larger clocks allow more increment to be used
+The increment contribution is capped at twice the base allocation. The total stays within the spendable clock.
 
 If `movetime` is set, it overrides normal clock-based allocation.
 
 ### Position Complexity Adjustment
 
-```
+```cpp
 int adjust_time_for_complexity(
     const Board& board,
     const TimeControl& tc,
@@ -1199,51 +914,34 @@ int adjust_time_for_complexity(
 );
 ```
 
-Adjusts the initial time allocation according to the complexity of the root position.
-
-Considers:
-
-- number of legal moves
-- number of forcing moves, including captures and promotions
-
-More complex positions receive additional time, subject to the available clock and safety reserve.
+Each pair of legal moves above 24 adds 1% to the budget, up to 12%. Each capture or promotion adds 3%, up to 15%. A capture that promotes counts once. The combined bonus is capped at 25% and cannot consume the reserve.
 
 Fixed `movetime` searches are not adjusted by this function.
 
 ### Search Time Management
 
-The time allocated by this module is the **nominal** time for the move. Search dynamically manages it using two deadlines:
+In clock-based play, the complexity-adjusted allocation is the nominal budget.
 
-- **soft deadline** – no new iteration is started after it. It starts at the nominal time and is scaled between about 75% and 170% of it
-- **hard deadline** – the search stops immediately. In clock-based play it is up to 3x the nominal time, capped at a quarter of the remaining clock
+- **Soft deadline.** Search starts with the nominal budget. Starting at depth 2, changes in the best move, score swings and aspiration re-searches can raise it to 115%, 140% or 170%. Three stable iterations reduce it to 75%. It never exceeds the hard deadline.
+- **Hard deadline.** Search allows up to three times the nominal budget. The usual ceiling is a quarter of the remaining clock, but the ceiling never reduces the nominal budget. Search polls the clock every 2,048 nodes and between iterations, so a small overrun is possible.
 
-The soft deadline is adjusted according to search instability:
-
-- best move changes between iterations
-- significant evaluation swings
-- aspiration window re-searches
-
-Unstable searches can use a larger portion of their allocated time. Stable searches can stop earlier.
-
-Fixed `movetime` searches use the requested time minus a small safety margin for both deadlines, since a partially completed iteration can still be used.
+For `go movetime`, both deadlines equal the requested time minus 5 ms when the request exceeds 10 ms. Shorter requests use the full amount. Search skips complexity and stability adjustments in this mode.
 
 ### Iteration Time Prediction
 
 Search monitors the duration of completed iterations and estimates the time required for the next one.
 
-The prediction uses a smoothed growth factor based on previous iteration durations. Iterations shorter than 2 ms are ignored because their ratios are too noisy.
+The growth estimate starts at 2.5. When the previous iteration lasted at least 2 ms, the engine combines 65% of the old estimate with 35% of the latest duration ratio and clamps the result to 1.2–3.5.
 
-Before starting another iteration, search checks whether a fraction of the predicted duration still fits before the soft deadline. Fixed `movetime` searches always start the next iteration until the deadline.
-
-This avoids spending time on an iteration that is unlikely to produce a useful result.
+Search skips the next iteration if elapsed time plus 40% of its predicted cost reaches the soft deadline. Fixed `movetime` searches bypass this prediction. Depth limits, mate detection and explicit stops still apply.
 
 ### Pondering Integration
 
-When pondering, normal time cutoffs are disabled.
+Pondering suspends both clock deadlines.
 
-When a `ponderhit` command is received, time management recalculates the available budget using the current clock information and position complexity, and the budget clock restarts from that moment.
+On `ponderhit`, search recomputes the budget from the stored time control and current position, restarts the budget clock and then clears the pondering flag.
 
-### Future Improvements
+### Time Management Roadmap
 
 - persistent clock-usage tracking across moves
 - more advanced tactical complexity estimation

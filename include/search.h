@@ -24,7 +24,7 @@
 // Time management with separate soft and hard limits
 // Pondering, UCI info output with PV and mate scores
 
-namespace Search
+namespace Saherator::Search
 {
     constexpr int MAX_SEARCH_DEPTH = 64;
 
@@ -113,4 +113,4 @@ namespace Search
 
     // clears TT, killers and history. Must not be called while searching.
     void new_game();
-}
+} // namespace Saherator::Search

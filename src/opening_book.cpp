@@ -10,10 +10,8 @@
 #include <random>
 #include <vector>
 
-namespace OpeningBook
+namespace Saherator::OpeningBook
 {
-    namespace
-    {
     constexpr U64 PolyKeys[781] = {
        U64(0x9D39247E33776D41), U64(0x2AF7398005AAA5C7), U64(0x44DB015024623547), U64(0x9C15F73E62A76AE2),
        U64(0x75834465489C0C89), U64(0x3290AC3A203001BF), U64(0x0FBBAD1F61042279), U64(0xE83A908FF2FB60CA),
@@ -213,164 +211,163 @@ namespace OpeningBook
        U64(0xF8D626AAAF278509),
     };
 
-        constexpr std::size_t ENTRY_SIZE = 16;
+    constexpr std::size_t ENTRY_SIZE = 16;
 
-        std::vector<Entry> entries;
-        bool bookLoaded = false;
-        bool bookEnabled = true;
+    static std::vector<Entry> entries;
+    static bool bookLoaded = false;
+    static bool bookEnabled = true;
 
-        U16 read_u16_be(const unsigned char *data)
+    static U16 read_u16_be(const unsigned char *data)
+    {
+        return static_cast<U16>(
+            (static_cast<U16>(data[0]) << 8) |
+            static_cast<U16>(data[1]));
+    }
+
+    static U32 read_u32_be(const unsigned char *data)
+    {
+        return (static_cast<U32>(data[0]) << 24) |
+               (static_cast<U32>(data[1]) << 16) |
+               (static_cast<U32>(data[2]) << 8) |
+               static_cast<U32>(data[3]);
+    }
+
+    static U64 read_u64_be(const unsigned char *data)
+    {
+        U64 value = 0;
+        for (int i = 0; i < 8; ++i) value = (value << 8) | data[i];
+        return value;
+    }
+
+    static bool parse_book_data(const unsigned char *bytes, std::size_t size)
+    {
+        if (!bytes || size == 0 || size % ENTRY_SIZE != 0) return false;
+
+        std::vector<Entry> loaded;
+        loaded.reserve(size / ENTRY_SIZE);
+
+        for (std::size_t offset = 0; offset < size; offset += ENTRY_SIZE)
         {
-            return static_cast<U16>(
-                (static_cast<U16>(data[0]) << 8) |
-                static_cast<U16>(data[1]));
+            const unsigned char *record = bytes + offset;
+            loaded.push_back({
+                read_u64_be(record),
+                read_u16_be(record + 8),
+                read_u16_be(record + 10),
+                read_u32_be(record + 12)});
         }
 
-        U32 read_u32_be(const unsigned char *data)
+        if (!std::is_sorted(
+                loaded.begin(), loaded.end(),
+                [](const Entry &a, const Entry &b) { return a.key < b.key; }))
+            return false;
+
+        entries = std::move(loaded);
+        return true;
+    }
+
+    static std::vector<std::filesystem::path> book_path_candidates(const std::string &path)
+    {
+        std::vector<std::filesystem::path> candidates;
+        candidates.emplace_back(path);
+
+        // support launching from either the project root or a build folder.
+        candidates.emplace_back(std::filesystem::path("..") / path);
+
+        // CMake passes an absolute __FILE__ path, so this fallback also
+        // works when a GUI starts the engine with an unrelated working dir.
+        const std::filesystem::path sourcePath(__FILE__);
+        if (sourcePath.is_absolute())
+            candidates.emplace_back(sourcePath.parent_path().parent_path() / path);
+
+        return candidates;
+    }
+
+    static bool load_book(const std::string &path)
+    {
+        for (const auto &candidate : book_path_candidates(path))
         {
-            return (static_cast<U32>(data[0]) << 24) |
-                   (static_cast<U32>(data[1]) << 16) |
-                   (static_cast<U32>(data[2]) << 8) |
-                   static_cast<U32>(data[3]);
-        }
+            std::ifstream file(candidate, std::ios::binary | std::ios::ate);
+            if (!file) continue;
 
-        U64 read_u64_be(const unsigned char *data)
-        {
-            U64 value = 0;
-            for (int i = 0; i < 8; ++i) value = (value << 8) | data[i];
-            return value;
-        }
+            const std::streamoff fileSize = file.tellg();
+            if (fileSize <= 0 || fileSize % static_cast<std::streamoff>(ENTRY_SIZE) != 0) return false;
 
-        bool parse_book_data(const unsigned char *bytes, std::size_t size)
-        {
-            if (!bytes || size == 0 || size % ENTRY_SIZE != 0) return false;
-
-            std::vector<Entry> loaded;
-            loaded.reserve(size / ENTRY_SIZE);
-
-            for (std::size_t offset = 0; offset < size; offset += ENTRY_SIZE)
-            {
-                const unsigned char *record = bytes + offset;
-                loaded.push_back({
-                    read_u64_be(record),
-                    read_u16_be(record + 8),
-                    read_u16_be(record + 10),
-                    read_u32_be(record + 12)});
-            }
-
-            if (!std::is_sorted(
-                    loaded.begin(), loaded.end(),
-                    [](const Entry &a, const Entry &b) { return a.key < b.key; }))
+            file.seekg(0, std::ios::beg);
+            std::vector<unsigned char> bytes(static_cast<std::size_t>(fileSize));
+            if (!file.read(
+                    reinterpret_cast<char *>(bytes.data()),
+                    static_cast<std::streamsize>(fileSize)))
                 return false;
 
-            entries = std::move(loaded);
+            return parse_book_data(bytes.data(), bytes.size());
+        }
+
+        return false;
+    }
+
+    static int polyglot_piece_index(int enginePiece)
+    {
+        const int color = enginePiece < B_P ? 1 : 0;
+        const int type = enginePiece % 6;
+        return type * 2 + color;
+    }
+
+    static bool decode_with_legal_moves(
+        const Board &board,
+        U16 rawMove,
+        const MoveGen::MoveList &legalMoves,
+        Move &engineMove)
+    {
+        engineMove = 0;
+        if (rawMove == 0) return false;
+
+        int to = ((rawMove >> 3) & 7) * 8 + (rawMove & 7);
+        const int from = ((rawMove >> 9) & 7) * 8 + ((rawMove >> 6) & 7);
+        const int promotion = (rawMove >> 12) & 7;
+
+        if (from == to || promotion > 4) return false;
+
+        // Polyglot encodes castling as king-to-rook; this engine uses the
+        // conventional king destination (e1g1/e1c1/e8g8/e8c8).
+        if (board.piece_at[from] == W_K && from == 4)
+        {
+            if (to == 7) to = 6;
+            else if (to == 0) to = 2;
+        }
+        else if (board.piece_at[from] == B_K && from == 60)
+        {
+            if (to == 63) to = 62;
+            else if (to == 56) to = 58;
+        }
+
+        const int promotionPiece = promotion == 0
+            ? -1
+            : (board.stm == WHITE ? 0 : 6) + promotion;
+
+        for (int i = 0; i < legalMoves.count; ++i)
+        {
+            const Move candidate = legalMoves.moves[i];
+            const bool isPromotion = (move_flags(candidate) & MF_PROMO) != 0;
+
+            if (move_from(candidate) != from || move_to(candidate) != to)
+                continue;
+            if (isPromotion != (promotion != 0))
+                continue;
+            if (isPromotion && move_piece(candidate) != promotionPiece)
+                continue;
+
+            engineMove = candidate;
             return true;
         }
 
-        std::vector<std::filesystem::path> book_path_candidates(const std::string &path)
-        {
-            std::vector<std::filesystem::path> candidates;
-            candidates.emplace_back(path);
-
-            // support launching from either the project root or a build folder.
-            candidates.emplace_back(std::filesystem::path("..") / path);
-
-            // CMake passes an absolute __FILE__ path, so this fallback also
-            // works when a GUI starts the engine with an unrelated working dir.
-            const std::filesystem::path sourcePath(__FILE__);
-            if (sourcePath.is_absolute())
-                candidates.emplace_back(sourcePath.parent_path().parent_path() / path);
-
-            return candidates;
-        }
-
-        bool load_book(const std::string &path)
-        {
-            for (const auto &candidate : book_path_candidates(path))
-            {
-                std::ifstream file(candidate, std::ios::binary | std::ios::ate);
-                if (!file) continue;
-
-                const std::streamoff fileSize = file.tellg();
-                if (fileSize <= 0 || fileSize % static_cast<std::streamoff>(ENTRY_SIZE) != 0) return false;
-
-                file.seekg(0, std::ios::beg);
-                std::vector<unsigned char> bytes(static_cast<std::size_t>(fileSize));
-                if (!file.read(
-                        reinterpret_cast<char *>(bytes.data()),
-                        static_cast<std::streamsize>(fileSize)))
-                    return false;
-
-                return parse_book_data(bytes.data(), bytes.size());
-            }
-
-            return false;
-        }
-
-        int polyglot_piece_index(int enginePiece)
-        {
-            const int color = enginePiece < B_P ? 1 : 0;
-            const int type = enginePiece % 6;
-            return type * 2 + color;
-        }
-
-        bool decode_with_legal_moves(
-            const Board &board,
-            U16 rawMove,
-            const MoveList &legalMoves,
-            Move &engineMove)
-        {
-            engineMove = 0;
-            if (rawMove == 0) return false;
-
-            int to = ((rawMove >> 3) & 7) * 8 + (rawMove & 7);
-            const int from = ((rawMove >> 9) & 7) * 8 + ((rawMove >> 6) & 7);
-            const int promotion = (rawMove >> 12) & 7;
-
-            if (from == to || promotion > 4) return false;
-
-            // Polyglot encodes castling as king-to-rook; this engine uses the
-            // conventional king destination (e1g1/e1c1/e8g8/e8c8).
-            if (board.piece_at[from] == W_K && from == 4)
-            {
-                if (to == 7) to = 6;
-                else if (to == 0) to = 2;
-            }
-            else if (board.piece_at[from] == B_K && from == 60)
-            {
-                if (to == 63) to = 62;
-                else if (to == 56) to = 58;
-            }
-
-            const int promotionPiece = promotion == 0
-                ? -1
-                : (board.stm == WHITE ? 0 : 6) + promotion;
-
-            for (int i = 0; i < legalMoves.count; ++i)
-            {
-                const Move candidate = legalMoves.moves[i];
-                const bool isPromotion = (move_flags(candidate) & MF_PROMO) != 0;
-
-                if (move_from(candidate) != from || move_to(candidate) != to)
-                    continue;
-                if (isPromotion != (promotion != 0))
-                    continue;
-                if (isPromotion && move_piece(candidate) != promotionPiece)
-                    continue;
-
-                engineMove = candidate;
-                return true;
-            }
-
-            return false;
-        }
-
-        struct WeightedMove
-        {
-            Move move;
-            U16 weight;
-        };
+        return false;
     }
+
+    struct WeightedMove
+    {
+        Move move;
+        U16 weight;
+    };
 
     bool initialize(const std::string &path)
     {
@@ -416,7 +413,7 @@ namespace OpeningBook
         if (board.castling & CASTLE_BQ) key ^= PolyKeys[771];
 
         // polyglot includes an en-passant file only if the side to move has
-        // an adjacent pawn, unlike the engine hash which includes any EP square.
+        // an adjacent pawn, even when king safety prevents the capture.
         if (board.ep >= 0 && board.ep < 64)
         {
             const int epFile = board.ep % 8;
@@ -456,8 +453,8 @@ namespace OpeningBook
 
     bool decode_polyglot_move(const Board &board, U16 rawMove, Move &engineMove)
     {
-        MoveList legalMoves;
-        generate_legal_fast(board, legalMoves);
+        MoveGen::MoveList legalMoves;
+        Attacks::generate_legal_fast(board, legalMoves);
         return decode_with_legal_moves(board, rawMove, legalMoves, engineMove);
     }
 
@@ -519,8 +516,8 @@ namespace OpeningBook
 
         if (first == entries.end() || first->key != key) return false;
 
-        MoveList legalMoves;
-        generate_legal_fast(board, legalMoves);
+        MoveGen::MoveList legalMoves;
+        Attacks::generate_legal_fast(board, legalMoves);
 
         std::vector<WeightedMove> candidates;
         U64 totalWeight = 0;
@@ -553,4 +550,4 @@ namespace OpeningBook
 
         return false;
     }
-}
+} // namespace Saherator::OpeningBook

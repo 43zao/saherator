@@ -2,16 +2,16 @@
 
 A bitboard-based chess engine written from scratch in C++.
 
-Built with passion as a learning project that connects my career with my favorite passtime. :]
+Built with passion as a learning project that connects my career with my favorite pastime. :]
 
-2200+ Lichess BOT elo.
+2200+ Lichess BOT Elo.
 
-Challenge it at: https://lichess.org/@/saherator
+[Challenge Šaherator on Lichess!](https://lichess.org/@/saherator)
 
 ## Features
 
-- Fast legal / pseudo-legal move generation
-- Captures only generation
+- Fast legal and pseudo-legal move generation
+- Capture-only move generation
 - Magic bitboards
 - Flawless perft
 - UCI support (including mate scores and PV output)
@@ -24,13 +24,11 @@ Challenge it at: https://lichess.org/@/saherator
 - Quiescence search with check evasions and delta pruning
 - Dynamically allocated transposition table with 2-way buckets
 - Aspiration windows
-- Positional evaluation:
-  - material
-  - piece square tables
-  - king safety
-  - pawn structure
-  - piece mobility and outposts
-  - tapered evaluation (mid / endgame)
+- Tapered evaluation with Texel-tuned piece-square tables and positional weights refined after depth-10 self-play
+  - Material and piece-square tables for the middlegame and endgame
+  - King shelter and attack pressure
+  - Pawn structure and passed pawns
+  - Safe mobility, minor-piece outposts, rook activity and the bishop pair
 - Iterative deepening
 - Time management (separate soft and hard limits, scaled by search stability)
 - Pondering
@@ -39,23 +37,40 @@ Challenge it at: https://lichess.org/@/saherator
 
 ## Building
 
-The engine uses CMake and requires a C++17 compiler.
+Build with CMake, a C++17 compiler and a C compiler with C11 atomics for Fathom.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
 ```
 
-By default, CMake embeds `opening-book/komodo.bin` into the executable. The `.bin` file is needed when building, but does not need to accompany the finished executable. Syzygy probing is off by default. Build with `-DSAHERATOR_ENABLE_SYZYGY=ON` to enable it; its default `SyzygyPath` then resolves to `<project-root>/tablebases/syzygy-3-5`. Syzygy files remain external. Use the UCI `SyzygyPath` option to choose another directory. You can select a different opening book from your UCI GUI with `BookFile`, or disable book moves with `OwnBook`:
+Local GCC and Clang Release builds use `-march=native` and link-time optimization by default. To build for another CPU, add `-DSAHERATOR_NATIVE_OPTIMIZATION=OFF` to the first command. This is also how the release workflow builds the downloadable binaries.
+
+The default build embeds `opening-book/komodo.bin`. You only need the file at build time. Syzygy tablebases stay external.
+
+## UCI options
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `Hash` | `16` MB | Set the transposition table budget from 4 to 512 MB. Allocation rounds down to a power of two. |
+| `Ponder` | `true` | Honor `go ponder` while the opponent thinks. |
+| `OwnBook` | `true` | Enable opening book moves. |
+| `BookFile` | `<embedded>` | Select a Polyglot `.bin` file or unload the book with `<empty>`. |
+| `SyzygyPath` | `<empty>` | Select tablebase directories or disable probing with `<empty>`. |
 
 ```text
+setoption name Hash value 64
 setoption name BookFile value /path/to/my-book.bin
-setoption name OwnBook value false
+setoption name SyzygyPath value /path/to/syzygy
 ```
+
+### Syzygy setup
+
+Every build includes Fathom. Set `SyzygyPath` in your GUI to enable [tablebase probing](docs/documentation.md#syzygy-endgame-tablebases) without rebuilding. To use the source checkout’s `tablebases/syzygy-3-5` directory by default, configure with `-DSAHERATOR_ENABLE_SYZYGY=ON`.
 
 ### Opening book setup
 
-The default CMake configuration embeds the Komodo book. To choose another Polyglot `.bin` book to embed, set its path when configuring:
+To embed another Polyglot book, set its path at configure time.
 
 ```sh
 cmake -S . -B build-embedded \
@@ -65,16 +80,15 @@ cmake -S . -B build-embedded \
 cmake --build build-embedded --config Release
 ```
 
-`SAHERATOR_OPENING_BOOK_FILE` defaults to `opening-book/komodo.bin`. To build without an embedded book and load one at runtime, configure with `-DSAHERATOR_EMBED_OPENING_BOOK=OFF`; the runtime default path is `opening-book/komodo.bin`. UCI options can still disable book moves or select another external book at runtime.
+To load the book at runtime, configure with `-DSAHERATOR_EMBED_OPENING_BOOK=OFF`. In that build, `BookFile` defaults to `opening-book/komodo.bin`. Set `OwnBook` to `false` to disable book moves in either build.
 
 For the file format, runtime configuration, and supported UCI options, see [Opening book support](docs/documentation.md#opening-book-support).
 
 ## Roadmap
 
-- Standardized namespaces (board, movegen, attacks...)
 - Multithreading options for search
 - Static exchange evaluation (SEE)
-- Quiet promotions in quiescence
+- Quiet promotions in quiescence outside check
 - Transposition table entry aging
 - Tuning of pruning and reduction margins (SPRT)
 - Recapture, passed pawn extensions
@@ -84,4 +98,4 @@ For the file format, runtime configuration, and supported UCI options, see [Open
 
 ## Documentation
 
-See `docs/`
+See the [engine documentation](docs/documentation.md).

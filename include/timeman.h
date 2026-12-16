@@ -4,7 +4,7 @@
 
 // Allocates thinking time from the current position and UCI time control.
 
-namespace TimeMan
+namespace Saherator::TimeMan
 {
     struct TimeControl
     {
@@ -40,4 +40,4 @@ namespace TimeMan
         int allocatedMs,
         int legalMoves,
         int forcingMoves);
-}
+} // namespace Saherator::TimeMan

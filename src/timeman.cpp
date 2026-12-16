@@ -2,54 +2,51 @@
 #include <algorithm>
 #include <cstdint>
 
-namespace TimeMan
+namespace Saherator::TimeMan
 {
-    namespace
+    constexpr int STARTING_PHASE = 24;
+
+    // Standard material phase: N/B = 1, R = 2, Q = 4.
+    static int get_material_phase(const Board &board)
     {
-        constexpr int STARTING_PHASE = 24;
+        int phase = 0;
 
-        // Standard material phase: N/B = 1, R = 2, Q = 4.
-        static int get_material_phase(const Board &board)
-        {
-            int phase = 0;
+        phase += bit_count(board.pieces[W_N]);
+        phase += bit_count(board.pieces[W_B]);
+        phase += bit_count(board.pieces[B_N]);
+        phase += bit_count(board.pieces[B_B]);
 
-            phase += bit_count(board.pieces[W_N]);
-            phase += bit_count(board.pieces[W_B]);
-            phase += bit_count(board.pieces[B_N]);
-            phase += bit_count(board.pieces[B_B]);
+        phase += 2 * bit_count(board.pieces[W_R]);
+        phase += 2 * bit_count(board.pieces[B_R]);
 
-            phase += 2 * bit_count(board.pieces[W_R]);
-            phase += 2 * bit_count(board.pieces[B_R]);
+        phase += 4 * bit_count(board.pieces[W_Q]);
+        phase += 4 * bit_count(board.pieces[B_Q]);
 
-            phase += 4 * bit_count(board.pieces[W_Q]);
-            phase += 4 * bit_count(board.pieces[B_Q]);
+        return std::min(phase, STARTING_PHASE);
+    }
 
-            return std::min(phase, STARTING_PHASE);
-        }
+    // A broad estimate, moves smoothly from roughly 40 moves
+    // in the initial position to 18 moves in a simplified endgame.
+    static int estimate_moves_remaining(const Board &board)
+    {
+        const int phase = get_material_phase(board);
+        return 18 + (phase * 22 + STARTING_PHASE / 2) / STARTING_PHASE;
+    }
 
-        // A broad estimate, moves smoothly from roughly 40 moves
-        // in the initial position to 18 moves in a simplified endgame.
-        static int estimate_moves_remaining(const Board &board)
-        {
-            const int phase = get_material_phase(board);
-            return 18 + (phase * 22 + STARTING_PHASE / 2) / STARTING_PHASE;
-        }
+    static int calculate_reserve(int remaining)
+    {
+        // approximately 2.5% of the clock - protects against GUI/UCI overhead and timing variance
+        const int proportionalReserve = remaining / 40;
 
-        static int calculate_reserve(int remaining)
-        {
-            // approximately 2.5% of the clock - protects against GUI/UCI overhead and timing variance
-            const int proportionalReserve = remaining / 40;
+        return std::min(
+            MAX_TIME_RESERVE,
+            std::max(MIN_TIME_RESERVE,
+                     MIN_TIME_RESERVE + proportionalReserve));
+    }
 
-            return std::min(
-                MAX_TIME_RESERVE,
-                std::max(MIN_TIME_RESERVE,
-                         MIN_TIME_RESERVE + proportionalReserve));
-        }
-
-        static int get_remaining_time(const Board &board, const TimeControl &tc)
-        {
-            return board.stm == WHITE ? tc.wtime : tc.btime;
-        }
+    static int get_remaining_time(const Board &board, const TimeControl &tc)
+    {
+        return board.stm == WHITE ? tc.wtime : tc.btime;
     }
 
     int allocate_time(const Board &board, const TimeControl &tc)
@@ -137,4 +134,4 @@ namespace TimeMan
 
         return static_cast<int>(std::min<std::int64_t>(adjusted, maximumSpend));
     }
-}
+} // namespace Saherator::TimeMan

@@ -4,7 +4,7 @@
 
 // Implements Syzygy tablebase support using Fathom.
 
-namespace Tablebase
+namespace Saherator::Tablebase
 {
     enum class RootStatus
     {
@@ -23,4 +23,4 @@ namespace Tablebase
 
     // Probes the root position using DTZ when available and returns its move/WDL.
     RootStatus probe_root(const Board &board, Move &move, int &wdl);
-}
+} // namespace Saherator::Tablebase

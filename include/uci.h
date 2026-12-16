@@ -19,7 +19,7 @@
 // quit
 // d    --> debug command, prints the board
 
-namespace UCI
+namespace Saherator::UCI
 {
     // main UCI loop, waits for commands
     void loop();
@@ -28,4 +28,4 @@ namespace UCI
 
     std::string move_to_string(U32 move);
     U32 parse_move(Board &board, const std::string &str);
-}
+} // namespace Saherator::UCI
