@@ -4,7 +4,7 @@ A bitboard-based chess engine written from scratch in C++.
 
 Built with passion as a learning project that connects my career with my favorite pastime. :]
 
-2200+ Lichess BOT Elo.
+2300+ Lichess BOT Elo.
 
 [Challenge Šaherator on Lichess!](https://lichess.org/@/saherator)
 
