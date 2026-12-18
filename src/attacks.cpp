@@ -1,5 +1,6 @@
 #include "attacks.h"
 #include <cstring>
+#include <initializer_list>
 
 namespace Saherator::Attacks
 {
@@ -166,9 +167,6 @@ namespace Saherator::Attacks
     {
         st.pinned = 0ULL;
 
-        for (int i = 0; i < 64; ++i)
-            st.pinRay[i] = ~0ULL;
-
         const int directions[8] = { 8, -8, 1, -1, 9, -9, 7, -7 };
 
         for (int d = 0; d < 8; ++d)
@@ -241,6 +239,7 @@ namespace Saherator::Attacks
                     {
                         st.pinned |= (1ULL << candidate);
 
+                        // Only pinned pieces ever read their pin ray.
                         st.pinRay[candidate] =
                             lineBB[st.kingSq][sq];
                     }
@@ -777,8 +776,32 @@ namespace Saherator::Attacks
         }
     }
 
-    // generates only the legal captures in the current position
-    void generate_captures(const Board &board, MoveGen::MoveList &list)
+    bool is_stalemate(const Board &board)
+    {
+        // Outside check, a pawn off every king ray cannot be pinned.
+        const Color us = board.stm;
+        const int king = MoveGen::find_king_sq(board, us);
+        const U64 occ = board.occ[BOTH];
+        const U64 pawns = board.pieces[us == WHITE ? W_P : B_P];
+        const U64 pushes = pawns & (us == WHITE ? ~(occ >> 8) : ~(occ << 8));
+        if (pushes & ~(MoveGen::get_rook_attacks(king, 0) |
+                       MoveGen::get_bishop_attacks(king, 0)))
+            return false;
+
+        // Test king escapes before paying for full generation in blocked positions.
+        U64 targets = MoveGen::kingAttacks[king] & ~board.occ[us];
+        const U64 withoutKing = occ & ~(1ULL << king);
+        while (targets)
+            if (!attackers_to(board, pop_lsb(targets), withoutKing, opposite(us)))
+                return false;
+
+        MoveGen::MoveList legal;
+        generate_legal_fast(board, legal);
+        return legal.count == 0;
+    }
+
+    void generate_captures(const Board &board, MoveGen::MoveList &list,
+                           bool includeQuietPromotions)
     {
         list.clear();
 
@@ -834,6 +857,21 @@ namespace Saherator::Attacks
         // =========================================
 
         U64 pawns = board.pieces[pawn];
+
+        if (includeQuietPromotions)
+        {
+            U64 candidates = pawns & (st.us == WHITE ? RANK_7 : RANK_2);
+            while (candidates)
+            {
+                const int from = pop_lsb(candidates);
+                const int to = from + (st.us == WHITE ? 8 : -8);
+                if (board.piece_at[to] != EMPTY || !move_allowed(st, from, to))
+                    continue;
+
+                for (int piece : {queen, rook, bishop, knight})
+                    list.add(encode_move(from, to, piece, EMPTY, MF_PROMO));
+            }
+        }
 
         while (pawns)
         {

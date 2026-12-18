@@ -416,7 +416,7 @@ namespace Saherator
         std::cout << "  a b c d e f g h\n";
     }
 
-    bool Board::make_move(U32 mv)
+    void Board::make_move(U32 mv)
     {
         int from = move_from(mv);
         int to = move_to(mv);
@@ -596,7 +596,6 @@ namespace Saherator
 
         update_occupancies();
         zobrist ^= ep_hash(*this);
-        return true;
     }
 
     void Board::unmake_move()
@@ -696,7 +695,7 @@ namespace Saherator
         update_occupancies();
     }
 
-    bool Board::make_null_move()
+    void Board::make_null_move()
     {
         Undo &u = undo_stack[ply++];
 
@@ -720,8 +719,6 @@ namespace Saherator
         halfmove++;
 
         if (stm == WHITE) fullmove++;
-
-        return true;
     }
 
     void Board::unmake_null_move()

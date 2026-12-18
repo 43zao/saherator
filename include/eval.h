@@ -14,9 +14,8 @@
 // Rooks on open and semi-open files
 // Rooks on the seventh rank
 // Bishop pair bonus
+// Opposite-coloured bishop endings (75% of the endgame score)
 // King safety: pawn shelter and attacks against the king zone
-// Opposite-coloured bishop endings (endgame score halved)
-// Fifty-move clock scaling of the score
 // Side-to-move tempo bonus
 
 // Evaluation is returned from the side-to-move perspective:
@@ -27,6 +26,12 @@
 namespace Saherator::Eval
 {
     constexpr int MATE_SCORE = 30000;
+    // Score bands (all use the game ply):
+    //   |score| >= MATE_BOUND : forced mate
+    //   |score| >= TB_BOUND   : tablebase win/loss (or mate)
+    constexpr int MATE_BOUND = MATE_SCORE - 1000;
+    constexpr int TB_WIN_SCORE = MATE_SCORE - 2000;
+    constexpr int TB_BOUND = TB_WIN_SCORE - 1000;
     constexpr int INF = 32000;
 
     //-----------------------------------------

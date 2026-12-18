@@ -39,6 +39,10 @@ namespace Saherator::Attacks
     // generates all legal moves in the current position
     void generate_legal_fast(const Board &board, MoveGen::MoveList &list);
 
-    // generates only the legal captures in the current position
-    void generate_captures(const Board& board, MoveGen::MoveList& list);
+    // Requires the side to move to be outside check.
+    bool is_stalemate(const Board &board);
+
+    // Quiescence includes quiet promotions alongside legal captures.
+    void generate_captures(const Board &board, MoveGen::MoveList &list,
+                           bool includeQuietPromotions = false);
 } // namespace Saherator::Attacks

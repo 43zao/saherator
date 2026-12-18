@@ -1,6 +1,7 @@
 #pragma once
 
 #include "board.h"
+#include <atomic>
 
 // Allocates thinking time from the current position and UCI time control.
 
@@ -40,4 +41,47 @@ namespace Saherator::TimeMan
         int allocatedMs,
         int legalMoves,
         int forcingMoves);
+
+    struct IterationInfo
+    {
+        int depth;
+        int scoreSwing;
+        bool bestMoveChanged;
+        int aspirationResearches;
+    };
+
+    class TimeManager
+    {
+    public:
+        void configure(const TimeControl &tc) { currentTC = tc; }
+        void start(const Board &board);
+        void ponderhit(const Board &board);
+        void begin_iteration();
+        void update_after_iteration(const IterationInfo &info);
+        bool hard_limit_reached() const;
+        bool should_stop_before_next_iteration() const;
+        std::int64_t elapsed_ms() const;
+
+        bool timed() const { return allocatedTimeMs.load(std::memory_order_relaxed) > 0; }
+        bool clock_mode() const { return timed() && currentTC.movetime <= 0; }
+        bool infinite() const { return currentTC.infinite; }
+
+    private:
+        TimeControl currentTC;
+        // The UCI thread can restart the budget while the worker is pondering.
+        std::atomic<std::int64_t> searchStartNs{0};
+        std::atomic<int> allocatedTimeMs{0};
+        std::atomic<int> softTimeMs{0};
+        std::atomic<int> optimumTimeMs{0};
+
+        // Iteration measurements belong exclusively to the worker.
+        std::int64_t iterationStartNs = 0;
+        std::int64_t lastIterationNs = 0;
+        double smoothedGrowthFactor = 2.50;
+        int stableIterations = 0;
+
+        int allocate_position_time(const Board &board) const;
+        void install_budget(const Board &board);
+        void update_soft_time(int instability);
+    };
 } // namespace Saherator::TimeMan

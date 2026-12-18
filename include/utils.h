@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <random>
+#include <string>
 
 namespace Saherator
 {
@@ -92,6 +93,22 @@ namespace Saherator
         return (c == (int)CAP_NONE) ? EMPTY : c;
     }
     constexpr inline int move_flags(U32 m) { return (int)((m >> 20) & FLAGS_MASK); }
+
+    // UCI coordinate notation, including the promotion suffix and null move.
+    inline std::string move_to_string(Move move)
+    {
+        if (!move) return "0000";
+        const int from = move_from(move);
+        const int to = move_to(move);
+        std::string result;
+        result += static_cast<char>('a' + (from & 7));
+        result += static_cast<char>('1' + (from >> 3));
+        result += static_cast<char>('a' + (to & 7));
+        result += static_cast<char>('1' + (to >> 3));
+        if (move_flags(move) & MF_PROMO)
+            result += "pnbrqk"[move_piece(move) % 6];
+        return result;
+    }
 
     inline U64 rand64()
     {

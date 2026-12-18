@@ -6,34 +6,6 @@
 
 namespace Saherator::Perft
 {
-    // helper: square index (0..63) -> "a1".."h8"
-    inline static std::string square_to_str(int sq)
-    {
-        int f = sq % 8;
-        int r = sq / 8;
-        return std::string(1, 'a' + f) + std::string(1, '1' + r);
-    }
-
-    inline static std::string move_to_string(U32 m)
-    {
-        int from = move_from(m);
-        int to = move_to(m);
-        int piece = move_piece(m);
-        int flags = move_flags(m);
-
-        std::string s = square_to_str(from) + square_to_str(to);
-
-        // promotion
-        if (flags & MF_PROMO)
-        {
-            static const char promo_chars[12] = {
-                'P', 'N', 'B', 'R', 'Q', 'K', 'p', 'n', 'b', 'r', 'q', 'k'};
-            s += char(tolower(promo_chars[piece]));     // always lowercase for promoted piece
-        }
-
-        return s;
-    }
-
     // Classifies a move after it has been made.
     static void classify_perft_move(Board &board, U32 mv, PerftStats &stats)
     {

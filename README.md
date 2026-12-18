@@ -16,12 +16,13 @@ Built with passion as a learning project that connects my career with my favorit
 - Flawless perft
 - UCI support (including mate scores and PV output)
 - Alpha-beta pruning negamax search with principal variation search
-- Move ordering (TT move, MVV-LVA, killers, history with malus and aging)
+- Move ordering (TT move, SEE with MVV-LVA, killers, history with malus and aging)
 - Late move reductions (log-based table) and late move pruning
 - Reverse futility, futility and null move pruning
 - Internal iterative reduction and mate distance pruning
 - Check extensions, bounded by distance from the root
-- Quiescence search with check evasions and delta pruning
+- Static exchange evaluation (SEE) for capture ordering and pruning in main search and quiescence
+- Quiescence search with promotions, check evasions, stalemate detection and delta pruning
 - Dynamically allocated transposition table with 2-way buckets
 - Aspiration windows
 - Tapered evaluation with Texel-tuned piece-square tables and positional weights refined after depth-10 self-play
@@ -87,8 +88,6 @@ For the file format, runtime configuration, and supported UCI options, see [Open
 ## Roadmap
 
 - Multithreading options for search
-- Static exchange evaluation (SEE)
-- Quiet promotions in quiescence outside check
 - Transposition table entry aging
 - Tuning of pruning and reduction margins (SPRT)
 - Recapture, passed pawn extensions

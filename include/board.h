@@ -41,9 +41,9 @@ namespace Saherator
         void print_board() const;
         void reset();
         inline void update_occupancies();
-        bool make_move(U32 mv);
+        void make_move(U32 mv);
         void unmake_move();
-        bool make_null_move();
+        void make_null_move();
         void unmake_null_move();
     };
 

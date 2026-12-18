@@ -11,7 +11,8 @@
 #include <sstream>
 #include <iostream>
 #include <thread>
-#include <atomic>
+#include <algorithm>
+#include <chrono>
 #include <mutex>
 #include <cctype>
 #include <filesystem>
@@ -56,59 +57,43 @@ namespace Saherator::UCI
         std::cout << s << std::endl;
     }
 
-    static char file_char(int sq)
+    static std::string score_string(int score, int rootPly)
     {
-        return 'a' + (sq % 8);
-    }
-
-    static char rank_char(int sq)
-    {
-        return '1' + (sq / 8);
-    }
-
-    std::string move_to_string(U32 move)
-    {
-        if (!move) return "0000";
-
-        int from = move_from(move);
-        int to = move_to(move);
-
-        std::string s;
-        s += file_char(from);
-        s += rank_char(from);
-        s += file_char(to);
-        s += rank_char(to);
-
-        if (move_flags(move) & MF_PROMO)
+        if (score >= Eval::MATE_BOUND)
         {
-            int piece = move_piece(move);
-
-            switch (piece)
-            {
-            case W_Q:
-            case B_Q:
-                s += 'q';
-                break;
-
-            case W_R:
-            case B_R:
-                s += 'r';
-                break;
-
-            case W_B:
-            case B_B:
-                s += 'b';
-                break;
-
-            case W_N:
-            case B_N:
-                s += 'n';
-                break;
-            }
+            const int plies = std::max(1, Eval::MATE_SCORE - score - rootPly);
+            return "mate " + std::to_string((plies + 1) / 2);
         }
 
-        return s;
+        if (score <= -Eval::MATE_BOUND)
+        {
+            const int plies = std::max(0, score + Eval::MATE_SCORE - rootPly);
+            return "mate " + std::to_string(-(plies / 2));
+        }
+
+        return "cp " + std::to_string(score);
     }
+
+    static void print_search_info(const Search::SearchInfo &info)
+    {
+        std::ostringstream os;
+        os << "info depth " << info.depth
+           << " score " << score_string(info.score, info.rootPly);
+        if (info.depth > 0)
+        {
+            os << " time " << info.elapsedMs
+               << " nodes " << info.nodes
+               << " nps " << info.nodes * 1000 / static_cast<U64>(info.elapsedMs);
+            if (info.pvLength) os << " pv";
+            for (int i = 0; i < info.pvLength; ++i)
+                os << ' ' << move_to_string(info.pv[i]);
+        }
+        uci_print(os.str());
+    }
+
+    static TT::Table table;
+    static Search::SearchControl control;
+    static Search::SearchWorker worker(table, control, print_search_info);
 
     U32 parse_move(Board &board, const std::string &str)
     {
@@ -131,7 +116,11 @@ namespace Saherator::UCI
     // searches for the best move
     static void search_worker(Board board, int depth)
     {
-        Search::SearchResult result = Search::find_best_move_uci(board, depth);
+        Search::SearchResult result = worker.find_best_move(board, depth);
+
+        // Even a book hit or a completed depth limit must wait for permission.
+        while (!control.stopped() && (control.is_pondering() || control.timer.infinite()))
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
         std::string output;
 
@@ -155,7 +144,7 @@ namespace Saherator::UCI
     // stops search safely
     static void stop_search_thread()
     {
-        Search::stop();
+        control.stop();
         if (searchThread.joinable()) searchThread.join();
     }
 
@@ -242,7 +231,7 @@ namespace Saherator::UCI
                 return;
             }
 
-            if (hashSize < Search::MIN_HASH_SIZE || hashSize > Search::MAX_HASH_SIZE)
+            if (hashSize < TT::MIN_HASH_SIZE || hashSize > TT::MAX_HASH_SIZE)
             {
                 uci_print("info string Hash must be between 4 and 512 MB");
                 return;
@@ -252,7 +241,7 @@ namespace Saherator::UCI
 
             try
             {
-                Search::resize_tt(hashSize);
+                table.resize(hashSize);
                 uci_print("info string Hash set to " + std::to_string(hashSize) + " MB");
             }
             catch (const std::bad_alloc &)
@@ -446,14 +435,7 @@ namespace Saherator::UCI
             return;
         }
 
-        // Store full time control in search (needed for ponderhit recompute)
-        Search::set_time_control(tc);
-
-        // Compute initial search time
-        Search::set_search_time(TimeMan::allocate_time(board, tc));
-
-        // Set pondering state
-        Search::set_pondering(ponder);
+        control.prepare(tc, ponder);
 
         // Launch search thread
         searchThread = std::thread(search_worker, board, depth);
@@ -469,7 +451,7 @@ namespace Saherator::UCI
         // IMPORTANT: initializes all data structures
         MoveGen::init_movegen();
         Attacks::init_between_tables();
-        Search::resize_tt(Search::DEFAULT_HASH_SIZE);
+        table.resize(TT::DEFAULT_HASH_SIZE);
         Eval::init_eval();
         OpeningBook::initialize(bookFile);
         OpeningBook::set_enabled(ownBook);
@@ -496,8 +478,8 @@ namespace Saherator::UCI
                 uci_print("id name saherator");
                 uci_print("id author 43zao");
                 uci_print("option name Ponder type check default true");
-                uci_print("option name Hash type spin default " + 
-                    std::to_string(Search::DEFAULT_HASH_SIZE) + " min 4 max 512");
+                uci_print("option name Hash type spin default " + std::to_string(TT::DEFAULT_HASH_SIZE) +
+                    " min " + std::to_string(TT::MIN_HASH_SIZE) + " max " + std::to_string(TT::MAX_HASH_SIZE));
                 uci_print("option name OwnBook type check default true");
                 uci_print("option name BookFile type string default " + DEFAULT_BOOK_FILE);
                 uci_print("option name SyzygyPath type string default " + DEFAULT_SYZYGY_OPTION_VALUE);
@@ -530,7 +512,7 @@ namespace Saherator::UCI
             {
                 stop_search_thread();
                 board.init_from_fen(STARTFEN);
-                Search::new_game();
+                worker.new_game();
             }
 
             //--------------------------------------------------
@@ -568,8 +550,7 @@ namespace Saherator::UCI
             {
                 // Install the time budget before allowing the search thread
                 // to leave pondering mode.
-                Search::recompute_time(board);
-                Search::set_pondering(false);
+                control.ponderhit(board);
             }
 
             //--------------------------------------------------

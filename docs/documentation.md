@@ -1,6 +1,6 @@
 # Šaherator engine documentation
 
-[Board](#board-representation-boardh) · [Move generation](#move-generation-movegenh) · [Attacks](#attacks-and-legal-move-generation-attacksh) · [UCI](#uci-support-ucih) · [Opening book](#opening-book-support) · [Syzygy](#syzygy-endgame-tablebases) · [Evaluation](#evaluation-evalh) · [Search](#search-searchh) · [Time management](#time-management-timemanh)
+[Board](#board-representation-boardh) · [Move generation](#move-generation-movegenh) · [Attacks](#attacks-and-legal-move-generation-attacksh) · [UCI](#uci-support-ucih) · [Opening book](#opening-book-support) · [Syzygy](#syzygy-endgame-tablebases) · [Evaluation](#evaluation-evalh) · [SEE](#static-exchange-evaluation-seeh) · [Search](#search-searchh) · [Transposition table](#transposition-table) · [Move ordering](#move-ordering) · [Time management](#time-management-timemanh)
 
 ## Namespaces
 
@@ -12,8 +12,11 @@ Shared types and board operations live in `Saherator`. Each module uses a single
 | `Saherator::MoveGen` | `MoveList`, attack tables, pseudo-legal and legacy move generation |
 | `Saherator::Attacks` | Check detection, pins, legal moves and captures |
 | `Saherator::Eval` | Position evaluation |
-| `Saherator::Search` | Search and transposition table |
-| `Saherator::TimeMan` | Time allocation |
+| `Saherator::SEE` | Material exchanges on a single square |
+| `Saherator::TT` | Hash storage, replacement and score conversion |
+| `Saherator::Ordering` | Move scoring, selection, killer moves and quiet history |
+| `Saherator::Search` | Search algorithms, worker state and search control |
+| `Saherator::TimeMan` | Time allocation, deadlines, iteration timing and ponder timing |
 | `Saherator::OpeningBook` | Polyglot books |
 | `Saherator::Tablebase` | Syzygy probing through Fathom |
 | `Saherator::UCI` | Protocol handling |
@@ -214,15 +217,14 @@ En passant needs a separate king safety check. `ep_legal()` removes both pawns f
 
 ---
 
-#### Capture-Only Generation
+#### Captures and Promotions
 
 ```cpp
-void generate_captures(const Board& board, MoveGen::MoveList& list);
+void generate_captures(const Board &board, MoveGen::MoveList &list,
+                       bool includeQuietPromotions = false);
 ```
 
-Generates only legal captures.
-
-Used mainly in quiescence search.
+By default this generates only legal captures. Quiescence enables quiet promotions as well, including all three underpromotions.
 
 ---
 
@@ -280,7 +282,7 @@ The parser reports illegal moves on standard error, skips them and continues fro
 
 ### Move Conversion
 
-`move_to_string()` converts internal move encoding into standard UCI notation.
+`Saherator::move_to_string()` in `utils.h` converts a packed move to UCI coordinates. Parsing, PV output, best moves and perft divide share this formatter.
 
 `parse_move()` converts UCI move notation into the engine's internal move representation by generating legal moves and matching the supplied string.
 
@@ -309,7 +311,7 @@ go perft 4
 
 ### Search Integration
 
-The UCI thread starts a worker that calls `Search::find_best_move_uci()`. The worker prints `bestmove <move>`, optionally followed by `ponder <reply>`. It prints `bestmove 0000` when the root has no legal move.
+The UCI thread starts a worker that calls `Search::SearchWorker::find_best_move()`. The worker prints `bestmove <move>`, optionally followed by `ponder <reply>`. It prints `bestmove 0000` when the root has no legal move.
 
 Each completed iteration produces a UCI `info` line.
 
@@ -317,7 +319,7 @@ Each completed iteration produces a UCI `info` line.
 
 Forced mates are reported as `score mate <n>` (negative when the engine is being mated). The principal variation is rebuilt from the transposition table and validated move by move.
 
-Responses written by the UCI thread are protected by a mutex to prevent concurrent writes to standard output. Search `info` lines are written directly by the search thread and are flushed after every line.
+The worker passes a `SearchInfo` record to the UCI callback after each completed iteration or early root result. UCI formats scores, PVs and timing information. The callback uses the same output mutex as command replies and flushes each line.
 
 During a ponder search, `ponderhit` resumes normal timing and `stop` ends the search. In infinite mode the worker waits for `stop` before returning a move, even after a book hit, a tablebase hit or the final iteration. A `ponderhit` leaves infinite mode active.
 
@@ -353,9 +355,9 @@ When a new search starts, any previous search is stopped and joined first.
 
 The `stop` command also stops and joins the active search thread, ensuring that the engine finishes the current search operation before continuing.
 
-The search stop flag is re-armed by `Search::set_time_control()`, which `go` calls on the UCI thread after the previous search has been joined and before the new worker is started. This means a `stop` that arrives immediately after `go` cannot be lost.
+The search stop flag is re-armed by `Search::SearchControl::prepare()`, which `go` calls on the UCI thread after the previous search has been joined and before the new worker is started. This means a `stop` that arrives immediately after `go` cannot be lost.
 
-On `ucinewgame` the active search is stopped, the board is reset and `Search::new_game()` clears the transposition table, killer moves and history.
+On `ucinewgame` the active search is stopped, the board is reset and `Search::SearchWorker::new_game()` clears the transposition table, killer moves and history.
 
 ### Initialization
 
@@ -399,7 +401,7 @@ For a matching position, the module ignores zero-weight or illegal book moves an
 
 ### Search Behavior
 
-At the beginning of `Search::find_best_move_uci()`, after the root tablebase probe and before iterative deepening, the engine probes the book. If the book returns a move that is also among the position's legal moves, it returns that move immediately. If book use is disabled, the position has no usable entry, or the move is not legal, the normal search runs.
+At the beginning of `Search::SearchWorker::find_best_move()`, after the root tablebase probe and before iterative deepening, the engine probes the book. If the book returns a move that is also among the position's legal moves, it returns that move immediately. If book use is disabled, the position has no usable entry, or the move is not legal, the normal search runs.
 
 ### Runtime Book Selection through UCI
 
@@ -474,7 +476,7 @@ Each knight or bishop contributes 1 phase point, each rook 2 and each queen 4. P
 int score = (mg * phase + eg * (MAX_PHASE - phase)) / MAX_PHASE;
 ```
 
-At phase 24 only the MG score contributes. At phase 12 the scores have equal weight. At phase 0 only the EG score contributes. The tables below give each term's contribution in cp before blending and halfmove-clock scaling.
+At phase 24 only the MG score contributes. At phase 12 the scores have equal weight. At phase 0 only the EG score contributes. The tables below give each term's contribution in cp before blending.
 
 ### Pawn Structure
 
@@ -531,21 +533,9 @@ The file bonuses are mutually exclusive. The seventh-rank bonus stacks with eith
 
 A side with at least two bishops receives a single bonus of 20 MG / 55 EG.
 
-### Endgame Scaling
+### Opposite-Colored Bishops
 
-Two adjustments reduce the value of advantages that are unlikely to convert.
-
-#### Opposite-Colored Bishop Endings
-
-When each side has exactly one bishop, the bishops stand on opposite-colored squares, and there are no knights, rooks or queens, the endgame score is halved.
-These positions are notoriously drawish even with extra pawns.
-
-#### Fifty-Move Rule
-
-Before adding tempo, the engine computes `score * (200 - clock) / 200`, with the halfmove clock capped at 100. The closer the game is to a fifty-move draw, the less any advantage is worth.
-This pushes the search toward progress (pawn moves, captures) instead of shuffling.
-
-This scaling is not part of the position hash, so a transposition table entry reached with a different clock value can be slightly off. This is a deliberate trade-off.
+When each side has one bishop, the bishops occupy opposite-colored squares and neither side has a knight, rook or queen, the engine multiplies the endgame score by 3/4 before blending. The middlegame score and tempo bonus are unchanged.
 
 ### King Safety (Middlegame Only)
 
@@ -567,15 +557,16 @@ The evaluator applies these steps in order.
 4. Piece mobility and outpost evaluation
 5. Rook file and rank bonuses
 6. Bishop pair bonus
-7. Opposite-colored bishop scaling (endgame score)
+7. Opposite-colored bishop scaling
 8. King safety
 9. Final tapered blend
-10. Fifty-move clock scaling
-11. Side-to-move adjustment and tempo bonus
+10. Side-to-move adjustment and tempo bonus
+
+Search handles fifty-move draws. The halfmove clock does not affect static evaluation.
 
 ### Side to Move Adjustment
 
-The engine accumulates scores from White's perspective. After scaling for the halfmove clock, it flips the sign if Black is to move and adds a **2 cp tempo bonus**.
+The engine accumulates scores from White's perspective. It flips the sign if Black is to move and adds a **2 cp tempo bonus**.
 
 ```cpp
 return (board.stm == WHITE ? score : -score) + tempo;
@@ -592,16 +583,46 @@ A static insufficient-material draw rule (bare kings or a lone minor piece) was 
 
 ---
 
+## Static Exchange Evaluation (`see.h`)
+
+```cpp
+int see(const Board &board, Move move);
+bool see_ge(const Board &board, Move move, int threshold);
+```
+
+Both functions take a legal move. `SEE::see()` estimates the material gain in centipawns for the mover. `SEE::see_ge()` answers whether that gain reaches the threshold and can stop as soon as the comparison is decided. Both leave the board unchanged.
+
+| Piece | Pawn | Knight | Bishop | Rook | Queen |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Exchange value (cp) | 100 | 320 | 330 | 500 | 900 |
+
+These fixed values are independent of the tapered evaluation. After the initial move, each side may stop or recapture on the destination square with its least valuable legal attacker. Ties use the lowest square index. Each vacated square can reveal a sliding attacker. The engine checks king safety after each candidate recapture, including moves along a pin ray and king captures. A legal king capture ends the exchange.
+
+En passant removes the pawn from its actual square. The initial promotion uses the chosen piece, and recapturing pawns promote to queens. Castling scores zero. SEE cannot account for intermediate moves on other squares or positional compensation.
+
+For example, a queen taking a pawn and immediately falling to an unanswered recapture scores `100 - 900 = -800` cp. If the only defender is pinned and cannot legally recapture, the same capture scores `+100` cp.
+
+---
+
 ## Search (`search.h`)
 
 Šaherator combines iterative deepening, negamax alpha-beta and principal variation search (PVS). Move ordering and selective pruning reduce the tree. Quiescence handles tactical continuations at the depth limit.
 
 ### Core Search Architecture
 
-The UCI worker calls the search entry point.
+UCI owns one `SearchWorker`, a `SearchControl` and a `TT::Table`. It passes a copy of the root board to the search thread. The worker keeps its own state and holds references to the control object and table.
+
+| Component | Lifetime and ownership |
+| --- | --- |
+| `SearchState` in `search_state.h` | Per-worker node counter, root ply, depth, previous best move, evaluation stack and ordering history |
+| `SearchControl` in `search_state.h` | Atomic stop and ponder flags shared with UCI, plus the time manager |
+| `TT::Table` in `tt.h` | Persists between searches. A single search worker accesses entries. UCI joins that thread before resizing or clearing the table. |
+| LMR table in `search.cpp` | Initialized once and read-only during search |
+
+The recursive search, quiescence, PV extraction, root PVS and iterative deepening are methods of `SearchWorker`. Its entry point is
 
 ```cpp
-SearchResult find_best_move_uci(Board &board, int maxDepth = MAX_SEARCH_DEPTH);
+SearchResult find_best_move(Board &board, int maxDepth = MAX_SEARCH_DEPTH);
 ```
 
 `MAX_SEARCH_DEPTH` (64) is the default iteration limit. An explicit `go depth N` overrides it. Recursive search separately guards against reaching 200 plies from the root or exhausting the board history.
@@ -634,6 +655,7 @@ int negamax(Board &board, int depth, int alpha, int beta);
 - reverse futility pruning
 - null move pruning
 - internal iterative reduction
+- SEE pruning for shallow losing captures
 - late move pruning and futility pruning
 - check extensions
 - late move reductions (LMR)
@@ -664,21 +686,26 @@ The "improving" flag is true when the static evaluation is higher than it was tw
 int quiescence(Board &board, int alpha, int beta);
 ```
 
-At depth zero, quiescence reduces the horizon effect by exploring captures and legal check evasions.
+At depth zero, quiescence reduces the horizon effect by exploring captures, promotions and legal check evasions.
 
 - repetition and 50-move draw detection
 - TT and tablebase probing
 - stand-pat evaluation
-- per-move delta pruning (captured piece value + 200 margin, excluding promotions and in-check nodes)
-- capture ordering (MVV-LVA)
+- capture ordering by SEE sign, then MVV-LVA
+- SEE pruning for negative exchanges
+- delta pruning when stand-pat plus the captured piece’s middlegame value and a 200 cp margin cannot exceed alpha
+
+Both pruning rules spare check evasions, checking captures, promotions and the transposition table move. Quiescence uses `see_ge(board, move, 0)` once per ordinary non-hash capture and reuses the result from move ordering. Equal exchanges pass the SEE test.
 
 When the side to move is **in check**, the engine skips stand-pat and generates all legal evasions. An empty move list means checkmate.
 
-Outside check, `Attacks::generate_captures()` omits quiet promotions. In check, the full legal generator includes quiet promotions that evade the check.
+Outside check, the engine checks for stalemate before using stand-pat. If a pawn push or king move proves the position has a legal move, it skips full move generation. Otherwise it checks the full legal move list.
 
 ### Transposition Table
 
-Dynamically allocated hash table indexed by the position's Zobrist key.
+`TT::Table` indexes two-entry buckets by Zobrist key. `probe()` copies a hit into a caller-owned `TTEntry`. The copy stays valid if a subsequent store replaces the bucket. Concurrent writes would still require synchronization.
+
+Bucket lookup, probing, storage and score conversions are defined inline in `tt.h`. Allocation and clearing live in `tt.cpp`.
 
 The table is allocated at startup and its size can be configured through the `Hash` UCI option.
 
@@ -703,11 +730,11 @@ The total number of entries depends on the allocated memory and the size of `TTE
 - when a new position displaces slot 0, the old entry is demoted to slot 1
 - a shallower result never overwrites a deeper result for the same position
 
-The table is resized through `Search::resize_tt()`. Resizing allocates a new table and replaces the previous allocation. Existing entries are discarded when the table is resized.
+The table is resized through `TT::Table::resize()`. Resizing allocates a new table and replaces the previous allocation. Existing entries are discarded when the table is resized.
 
-`Search::clear_tt()` clears all entries without changing the allocated size.
+`TT::Table::clear()` clears all entries without changing the allocated size.
 
-`Search::new_game()` clears the transposition table, killer moves and history. It is called on `ucinewgame`.
+`Search::SearchWorker::new_game()` clears the transposition table, killer moves and history. It is called on `ucinewgame`.
 
 #### Uses
 
@@ -719,22 +746,27 @@ Mate and tablebase scores are stored relative to the node and converted back whe
 
 ### Move Ordering
 
+`Ordering::score_moves()` uses full SEE for regular search. The `score_moves<true>()` specialization uses the zero-threshold test for quiescence. Both keep scores alongside the existing move list. `Ordering::pick_move()` swaps each move and its score together. `below_see()` and `losing_capture()` let search test the stored result without knowing the ordering score bands.
+
 Moves are scored once per node and selected one at a time (selection step), which is cheaper than sorting because most nodes cut off within the first few moves.
 
 The engine tries moves in descending priority.
 
 1. transposition table move
 2. queen promotions (capturing a pawn ties with a quiet queen promotion)
-3. captures (MVV-LVA by piece type)
+3. winning captures, then equal captures
 4. killer moves
 5. quiet moves by history score
-6. underpromotions
+6. losing captures
+7. underpromotions
+
+At the root and in regular search, ordinary captures within each group are sorted by descending SEE gain. MVV-LVA breaks ties. Shallow non-PV nodes may also [prune losing captures](#main-search-see-pruning). At the root, the previous iteration’s best move takes the hash move’s priority when available.
 
 Killer moves are stored per ply.
 
 ### History Heuristic
 
-History is stored per side and from-to square pair.
+Each worker owns an `Ordering::History`. The quiet table is indexed by side, origin and destination. `record_cutoff()` updates the killers and quiet history together. The hot path is inline in `ordering.h`, while `ordering.cpp` handles clearing and aging.
 
 - Quiet moves that cause a beta cutoff receive a bonus (depth², capped).
 - On a quiet cutoff, up to 64 earlier quiet moves receive the same amount as a malus.
@@ -763,7 +795,13 @@ If the null move search still fails high, the node is cut off. A mate or tableba
 
 ### Internal Iterative Reduction
 
-At depth 4 or more, when no transposition table move exists, the node is searched one ply shallower.
+At depth 6 or higher, search reduces depth by one ply if the side to move is outside check and the transposition table supplies no move.
+
+### Main Search SEE Pruning
+
+At depths 1 through 3, a non-PV node can skip a capture when its SEE gain is strictly below `-100 * depth` cp. The thresholds are −100, −200 and −300 cp respectively. A capture exactly at the threshold is searched. The search reuses the ordering score, comparing it against the threshold with the same MVV-LVA tie-break.
+
+The root, first move, hash move, promotions, check evasions and moves that give check are exempt. Alpha must lie outside the mate and tablebase score ranges, and a previous move must have scored above the tablebase loss range. Quiescence uses its own zero threshold.
 
 ### Late Move Pruning and Futility Pruning
 
@@ -849,8 +887,6 @@ Root move information is also used by time management to estimate position compl
 
 ### Search Roadmap
 
-- static exchange evaluation (SEE) for capture ordering and pruning
-- quiet promotions outside check in quiescence search
 - transposition table entry aging and prefetching
 - staged move generation
 - tuning of pruning and reduction margins
@@ -865,7 +901,7 @@ Root move information is also used by time management to estimate position compl
 
 This module handles how much time the engine should spend per move based on UCI time controls and the characteristics of the current position.
 
-The time manager computes a nominal budget. Search adjusts its deadlines as iterations finish and may retain a [partial result](#root-search) if interrupted.
+UCI configures `TimeMan::TimeManager` before launching a search. The worker starts the budget clock at the root and calls `begin_iteration()` before each depth. After a completed iteration, it passes the depth, score swing, best move change and aspiration retry count in `IterationInfo`. The manager updates the soft deadline and predicts the next iteration duration. Search may retain a [partial result](#root-search) if interrupted.
 
 ### TimeControl
 

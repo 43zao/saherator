@@ -1,9 +1,16 @@
 #include "timeman.h"
+#include "attacks.h"
+#include <chrono>
+#include <limits>
 #include <algorithm>
 #include <cstdint>
 
 namespace Saherator::TimeMan
 {
+    // Time management constants
+    constexpr int MOVE_OVERHEAD_MS = 5;         // only applied to "go movetime"
+    constexpr int HARD_TIME_MULTIPLIER = 3;     // hard limit = optimum * 3 (clock mode)
+    
     constexpr int STARTING_PHASE = 24;
 
     // Standard material phase: N/B = 1, R = 2, Q = 4.
@@ -133,5 +140,196 @@ namespace Saherator::TimeMan
         const std::int64_t adjusted = static_cast<std::int64_t>(allocatedMs) * (100 + bonusPercent) / 100;
 
         return static_cast<int>(std::min<std::int64_t>(adjusted, maximumSpend));
+    }
+
+    static inline std::int64_t current_time_ns()
+    {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()
+        ).count();
+    }
+
+    void TimeManager::start(const Board &board)
+    {
+        stableIterations = 0;
+        lastIterationNs = 0;
+        smoothedGrowthFactor = 2.50;
+        install_budget(board);
+        searchStartNs.store(current_time_ns(), std::memory_order_relaxed);
+    }
+
+    void TimeManager::ponderhit(const Board &board)
+    {
+        // Keep the running iteration intact when restarting the budget clock.
+        install_budget(board);
+        searchStartNs.store(current_time_ns(), std::memory_order_relaxed);
+    }
+
+    std::int64_t TimeManager::elapsed_ms() const
+    {
+        const auto start = searchStartNs.load(std::memory_order_relaxed);
+        return std::max<std::int64_t>(1, (current_time_ns() - start) / 1000000);
+    }
+
+    void TimeManager::install_budget(const Board &board)
+    {
+        const int ms = allocate_position_time(board);
+        optimumTimeMs.store(ms, std::memory_order_relaxed);
+
+        if (ms <= 0)
+        {
+            allocatedTimeMs.store(ms, std::memory_order_relaxed);
+            softTimeMs.store(ms, std::memory_order_relaxed);
+            return;
+        }
+
+        // A fixed movetime is an explicit budget: use it, minus a small
+        // safety margin. Partial iterations are usable, so soft == hard.
+        if (currentTC.movetime > 0)
+        {
+            const int hard = ms > 2 * MOVE_OVERHEAD_MS ? ms - MOVE_OVERHEAD_MS : ms;
+            allocatedTimeMs.store(hard, std::memory_order_relaxed);
+            softTimeMs.store(hard, std::memory_order_relaxed);
+            return;
+        }
+
+        // Clock mode: the hard limit may stretch well past the nominal time
+        // (unstable positions), but never past a fraction of the clock.
+        std::int64_t hard = static_cast<std::int64_t>(ms) * HARD_TIME_MULTIPLIER;
+        const int clockLimit = get_remaining_time(board, currentTC) / 4;
+        if (clockLimit > 0)
+            hard = std::min<std::int64_t>(hard, std::max(ms, clockLimit));
+        hard = std::min<std::int64_t>(hard, std::numeric_limits<int>::max());
+
+        allocatedTimeMs.store(static_cast<int>(hard), std::memory_order_relaxed);
+        softTimeMs.store(ms, std::memory_order_relaxed);
+    }
+
+    // Scale the soft deadline from observed search instability. The hard
+    // deadline is never changed here.
+    void TimeManager::update_soft_time(int instability)
+    {
+        const int hardLimit = allocatedTimeMs.load(std::memory_order_relaxed);
+        const int optimum = optimumTimeMs.load(std::memory_order_relaxed);
+
+        if (hardLimit <= 0 || optimum <= 0) return;
+        if (currentTC.movetime > 0) return;     // soft == hard already
+
+        int scalePercent = 100;
+        if (instability >= 5) scalePercent = 170;
+        else if (instability >= 3) scalePercent = 140;
+        else if (instability >= 1) scalePercent = 115;
+        else if (stableIterations >= 3) scalePercent = 75;
+
+        const std::int64_t soft = std::min<std::int64_t>(
+            static_cast<std::int64_t>(optimum) * scalePercent / 100,
+            hardLimit);
+
+        softTimeMs.store(static_cast<int>(std::max<std::int64_t>(1, soft)),
+                         std::memory_order_relaxed);
+    }
+
+    // Root-only complexity adjustment. This runs once per search (and on
+    // ponderhit), never inside the recursive search.
+    int TimeManager::allocate_position_time(const Board &board) const
+    {
+        const int baseTime = TimeMan::allocate_time(board, currentTC);
+
+        if (baseTime <= 0 || currentTC.movetime > 0) return baseTime;
+
+        MoveGen::MoveList rootMoves;
+        Attacks::generate_legal_fast(board, rootMoves);
+
+        int forcingMoves = 0;
+        for (int i = 0; i < rootMoves.count; ++i)
+        {
+            const int flags = move_flags(rootMoves.moves[i]);
+            if (flags & (MF_CAPTURE | MF_PROMO)) ++forcingMoves;
+        }
+
+        return TimeMan::adjust_time_for_complexity(
+            board,
+            currentTC,
+            baseTime,
+            rootMoves.count,
+            forcingMoves);
+    }
+
+    bool TimeManager::hard_limit_reached() const
+    {
+        const int timeLimit = allocatedTimeMs.load(std::memory_order_relaxed);
+        if (timeLimit <= 0) return false;
+
+        const std::int64_t start = searchStartNs.load(std::memory_order_relaxed);
+        const std::int64_t elapsed = current_time_ns() - start;
+
+        return elapsed >= static_cast<std::int64_t>(timeLimit) * 1000000;
+    }
+
+    bool TimeManager::should_stop_before_next_iteration() const
+    {
+        const int hardLimitMs = allocatedTimeMs.load(std::memory_order_relaxed);
+        const int softLimitMs = softTimeMs.load(std::memory_order_relaxed);
+
+        // Unlimited search (infinite or depth-limited).
+        if (hardLimitMs <= 0) return false;
+
+        const std::int64_t elapsedNs =
+            current_time_ns() - searchStartNs.load(std::memory_order_relaxed);
+        const std::int64_t softLimitNs = static_cast<std::int64_t>(softLimitMs) * 1000000;
+
+        if (elapsedNs >= softLimitNs) return true;
+
+        // Fixed movetime: keep going until the deadline. A partially searched
+        // iteration is still usable, so nothing is lost by starting one.
+        if (currentTC.movetime > 0) return false;
+
+        if (lastIterationNs <= 0) return false;
+
+        // The first root move (previous best) is searched first, so the new
+        // iteration pays off once a fraction of its predicted cost fits
+        // before the soft limit.
+        const double growth = std::clamp(smoothedGrowthFactor, 1.20, 3.50);
+        const double predictedNextNs = static_cast<double>(lastIterationNs) * growth;
+
+        return static_cast<double>(elapsedNs) + predictedNextNs * 0.4 >=
+               static_cast<double>(softLimitNs);
+    }
+
+    void TimeManager::begin_iteration()
+    {
+        iterationStartNs = current_time_ns();
+    }
+
+    void TimeManager::update_after_iteration(const IterationInfo &info)
+    {
+        const std::int64_t iterationEndNs = current_time_ns();
+        const std::int64_t currentIterationNs = std::max<std::int64_t>(
+            1, iterationEndNs - iterationStartNs);
+
+        // Only trust ratios between iterations long enough to measure.
+        if (lastIterationNs >= 2000000)
+        {
+            const double observedGrowth =
+                static_cast<double>(currentIterationNs) /
+                static_cast<double>(lastIterationNs);
+            smoothedGrowthFactor = std::clamp(
+                smoothedGrowthFactor * 0.65 + observedGrowth * 0.35,
+                1.20,
+                3.50);
+        }
+
+        int instability = 0;
+        if (info.scoreSwing >= 150) instability += 3;
+        else if (info.scoreSwing >= 75) instability += 2;
+        else if (info.scoreSwing >= 35) instability += 1;
+        if (info.bestMoveChanged) instability += 2;
+        if (info.aspirationResearches >= 2) instability += 2;
+        else if (info.aspirationResearches == 1) instability += 1;
+
+        if (instability == 0 && info.depth > 1) ++stableIterations;
+        else stableIterations = 0;
+        if (info.depth > 1) update_soft_time(instability);
+        lastIterationNs = currentIterationNs;
     }
 } // namespace Saherator::TimeMan

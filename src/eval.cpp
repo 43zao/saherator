@@ -681,8 +681,8 @@ namespace Saherator::Eval
         evaluate_piece_activity(board, info, mg, eg);
         evaluate_rooks_and_bishops(board, mg, eg);
 
-        // Opposite-coloured bishop endings: halve the endgame score.
-        if (is_opposite_bishop_ending(board)) eg /= 2;
+        // Discount the endgame component by 25% before tapering.
+        if (is_opposite_bishop_ending(board)) eg = eg * 3 / 4;
 
         // King safety is a middlegame feature. The score combines pawn shelter
         // with actual enemy attacks into the king zone, rather than Manhattan
@@ -691,13 +691,7 @@ namespace Saherator::Eval
         mg -= king_safety_score(board, info, BLACK);
 
         // A small tempo bonus is useful in a side-to-move negamax evaluator.
-        int score = (mg * phase + eg * (MAX_PHASE - phase)) / MAX_PHASE;
-
-        // Fifty-move rule: the closer the clock is to 100, the less any
-        // advantage is worth, which pushes the search toward progress
-        // (pawn moves, captures) instead of shuffling into a draw.
-        const int clock = board.halfmove < 100 ? board.halfmove : 100;
-        score = score * (200 - clock) / 200;
+        const int score = (mg * phase + eg * (MAX_PHASE - phase)) / MAX_PHASE;
 
         return (board.stm == WHITE ? score : -score) + tempo;
     }

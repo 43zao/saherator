@@ -26,6 +26,6 @@ namespace Saherator::UCI
 
     // helpers to cross convert UCI moves with internal engine move representation
 
-    std::string move_to_string(U32 move);
+    using Saherator::move_to_string;
     U32 parse_move(Board &board, const std::string &str);
 } // namespace Saherator::UCI
