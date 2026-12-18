@@ -1,6 +1,7 @@
 #include "uci.h"
 #include "movegen.h"
 #include "search.h"
+#include "search_pool.h"
 #include "timeman.h"
 #include "attacks.h"
 #include "eval.h"
@@ -8,6 +9,7 @@
 #include "tablebase.h"
 #include "perft.h"
 
+#include <charconv>
 #include <sstream>
 #include <iostream>
 #include <thread>
@@ -93,6 +95,7 @@ namespace Saherator::UCI
 
     static TT::Table table;
     static Search::SearchControl control;
+    static Search::HelperPool pool(table);
     static Search::SearchWorker worker(table, control, print_search_info);
 
     U32 parse_move(Board &board, const std::string &str)
@@ -116,7 +119,7 @@ namespace Saherator::UCI
     // searches for the best move
     static void search_worker(Board board, int depth)
     {
-        Search::SearchResult result = worker.find_best_move(board, depth);
+        Search::SearchResult result = worker.find_best_move(board, depth, &pool);
 
         // Even a book hit or a completed depth limit must wait for permission.
         while (!control.stopped() && (control.is_pondering() || control.timer.infinite()))
@@ -202,6 +205,31 @@ namespace Saherator::UCI
             stop_search_thread();
             ponderEnabled = setting == "true";
             uci_print("info string Ponder set to " + setting);
+            return;
+        }
+
+        if (optionId == "threads")
+        {
+            int count = 0;
+            const auto end = value.data() + value.size();
+            const auto parsed = std::from_chars(value.data(), end, count);
+            if (parsed.ec != std::errc{} || parsed.ptr != end || count < 1 || count > Search::MAX_THREADS)
+            {
+                uci_print("info string Threads expects an integer between 1 and " +
+                          std::to_string(Search::MAX_THREADS));
+                return;
+            }
+
+            stop_search_thread();
+            try
+            {
+                pool.set_threads(count);
+                uci_print("info string Threads set to " + std::to_string(count));
+            }
+            catch (const std::exception &)
+            {
+                uci_print("info string failed to create helpers, using 1 thread");
+            }
             return;
         }
 
@@ -480,6 +508,8 @@ namespace Saherator::UCI
                 uci_print("option name Ponder type check default true");
                 uci_print("option name Hash type spin default " + std::to_string(TT::DEFAULT_HASH_SIZE) +
                     " min " + std::to_string(TT::MIN_HASH_SIZE) + " max " + std::to_string(TT::MAX_HASH_SIZE));
+                uci_print("option name Threads type spin default 1 min 1 max " +
+                          std::to_string(Search::MAX_THREADS));
                 uci_print("option name OwnBook type check default true");
                 uci_print("option name BookFile type string default " + DEFAULT_BOOK_FILE);
                 uci_print("option name SyzygyPath type string default " + DEFAULT_SYZYGY_OPTION_VALUE);
@@ -513,6 +543,7 @@ namespace Saherator::UCI
                 stop_search_thread();
                 board.init_from_fen(STARTFEN);
                 worker.new_game();
+                pool.clear_history();
             }
 
             //--------------------------------------------------
@@ -557,7 +588,6 @@ namespace Saherator::UCI
 
             else if (command == "quit")
             {
-                stop_search_thread();
                 break;
             }
 
@@ -571,6 +601,7 @@ namespace Saherator::UCI
                 uci_print("\nFEN: " + board.to_fen());
             }
         }
+        stop_search_thread(); // Both quit and end of input.
     }
 
 } // namespace Saherator::UCI

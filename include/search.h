@@ -8,7 +8,7 @@
 
 // IMPLEMENTS:
 // Alpha-beta pruning negamax search with principal variation search
-// Iterative deepening with aspiration windows
+// Iterative deepening with aspiration windows and optional Lazy SMP
 // Transposition table (2-way buckets, depth-preferred + always-replace)
 // Move ordering: TT move, SEE with MVV-LVA, killers, history (with malus)
 // Quiescence search with promotions, check evasions, stalemate detection, SEE and delta pruning
@@ -49,22 +49,39 @@ namespace Saherator::Search
 
     using InfoHandler = void (*)(const SearchInfo &);
 
+    class HelperPool;
+
     class SearchWorker
     {
     public:
-        SearchWorker(TT::Table &table, SearchControl &control, InfoHandler report)
-            : table(table), control(control), report(report) {}
+        SearchWorker(TT::Table &table, SearchControl &control, InfoHandler report, int id = 0)
+            : table(table), control(control), report(report), id(id) {}
 
         void new_game();
-        SearchResult find_best_move(Board &board, int maxDepth = MAX_SEARCH_DEPTH);
+        SearchResult find_best_move(Board &board, int maxDepth = MAX_SEARCH_DEPTH,
+                                    HelperPool *pool = nullptr);
         int negamax(Board &board, int depth, int alpha, int beta);
         int quiescence(Board &board, int alpha, int beta);
 
     private:
+        friend class HelperPool;
         SearchState state;
         TT::Table &table;
         SearchControl &control;
         InfoHandler report;
+        const int id; // Zero is the main worker.
+        std::atomic<U64> publishedNodes{0};
+
+        void visit_node()
+        {
+            if ((++state.nodes & 2047) != 0) return;
+            if (id == 0) control.check_time();
+            else publishedNodes.store(state.nodes, std::memory_order_relaxed);
+        }
+
+        void reset_root(const Board &board);
+        SearchResult search_iterations(Board &board, const MoveGen::MoveList &rootMoves,
+                                       int maxDepth, HelperPool *pool);
 
         bool is_repetition(const Board &board) const;
         int mate_plies(int score) const;

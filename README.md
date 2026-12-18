@@ -31,6 +31,7 @@ Built with passion as a learning project that connects my career with my favorit
   - Pawn structure and passed pawns
   - Safe mobility, minor-piece outposts, rook activity and the bishop pair
 - Iterative deepening
+- Lazy SMP with up to 64 search threads and a shared transposition table
 - Time management (separate soft and hard limits, scaled by search stability)
 - Pondering
 - Weighted Polyglot opening book
@@ -53,6 +54,7 @@ The default build embeds `opening-book/komodo.bin`. You only need the file at bu
 
 | Option | Default | Purpose |
 | --- | --- | --- |
+| `Threads` | `1` | Total search workers, including the main worker (1–64). |
 | `Hash` | `16` MB | Set the transposition table budget from 4 to 512 MB. Allocation rounds down to a power of two. |
 | `Ponder` | `true` | Honor `go ponder` while the opponent thinks. |
 | `OwnBook` | `true` | Enable opening book moves. |
@@ -60,10 +62,13 @@ The default build embeds `opening-book/komodo.bin`. You only need the file at bu
 | `SyzygyPath` | `<empty>` | Select tablebase directories or disable probing with `<empty>`. |
 
 ```text
+setoption name Threads value 4
 setoption name Hash value 64
 setoption name BookFile value /path/to/my-book.bin
 setoption name SyzygyPath value /path/to/syzygy
 ```
+
+All workers share the configured hash budget. With multiple threads, different search timings can produce different moves. See [Lazy SMP](docs/documentation.md#lazy-smp) for worker coordination and node reporting.
 
 ### Syzygy setup
 
@@ -87,7 +92,6 @@ For the file format, runtime configuration, and supported UCI options, see [Open
 
 ## Roadmap
 
-- Multithreading options for search
 - Transposition table entry aging
 - Tuning of pruning and reduction margins (SPRT)
 - Recapture, passed pawn extensions

@@ -249,12 +249,14 @@ The Šaherator engine supports the Universal Chess Interface protocol, which all
 | Option | Type | Default | Behavior |
 | --- | --- | --- | --- |
 | `Ponder` | check | `true` | Honors the `ponder` flag in `go`. A predicted reply can still appear in `bestmove` when disabled. |
+| `Threads` | spin | `1` | Total [Lazy SMP](#lazy-smp) search workers, from 1 to 64. |
 | `Hash` | spin | `16` | Sets the [transposition table](#transposition-table) budget in MB, from 4 to 512. |
 | `OwnBook` | check | `true` | Enables probing of the loaded book. |
 | `BookFile` | string | `<embedded>` | Selects a [Polyglot book](#opening-book-support). Without embedding, the default is `opening-book/komodo.bin`. |
 | `SyzygyPath` | string | `<empty>` | Selects [tablebase directories](#syzygy-endgame-tablebases). The build can supply a default path. |
 
 ```text
+setoption name Threads value 4
 setoption name Hash value 256
 setoption name OwnBook value false
 setoption name BookFile value /path/to/my-book.bin
@@ -347,7 +349,9 @@ With `Ponder` enabled, `go ponder` suspends clock cutoffs. Supply clock values f
 
 ### Thread Management
 
-Search is executed independently from the main UCI command loop.
+Search runs independently of the UCI command loop. The main search worker runs on a separate thread for each `go`. With `Threads = N`, the [helper pool](#lazy-smp) keeps N − 1 additional threads asleep between searches. The UCI command loop is outside this count.
+
+Changing `Threads` stops and joins the current search before rebuilding the helper pool. Invalid counts leave the setting unchanged. If helper creation fails, the engine releases the partial pool and falls back to one search thread.
 
 The main thread signals the worker through an atomic stop flag. UCI replies use the output mutex described in [search integration](#search-integration).
 
@@ -357,7 +361,7 @@ The `stop` command also stops and joins the active search thread, ensuring that 
 
 The search stop flag is re-armed by `Search::SearchControl::prepare()`, which `go` calls on the UCI thread after the previous search has been joined and before the new worker is started. This means a `stop` that arrives immediately after `go` cannot be lost.
 
-On `ucinewgame` the active search is stopped, the board is reset and `Search::SearchWorker::new_game()` clears the transposition table, killer moves and history.
+On `ucinewgame` the active search stops, the board resets, the shared table clears once and every worker clears its killer moves and history. Both `quit` and end of input stop the active search before shutdown.
 
 ### Initialization
 
@@ -610,19 +614,20 @@ For example, a queen taking a pawn and immediately falling to an unanswered reca
 
 ### Core Search Architecture
 
-UCI owns one `SearchWorker`, a `SearchControl` and a `TT::Table`. It passes a copy of the root board to the search thread. The worker keeps its own state and holds references to the control object and table.
+UCI owns the main `SearchWorker`, its `SearchControl`, a `HelperPool` and one `TT::Table`. Each worker searches its own copy of the root board.
 
 | Component | Lifetime and ownership |
 | --- | --- |
 | `SearchState` in `search_state.h` | Per-worker node counter, root ply, depth, previous best move, evaluation stack and ordering history |
 | `SearchControl` in `search_state.h` | Atomic stop and ponder flags shared with UCI, plus the time manager |
-| `TT::Table` in `tt.h` | Persists between searches. A single search worker accesses entries. UCI joins that thread before resizing or clearing the table. |
+| `TT::Table` in `tt.h` | Persists between searches. All workers share the table. Resizing and clearing wait for every search to finish. |
 | LMR table in `search.cpp` | Initialized once and read-only during search |
 
 The recursive search, quiescence, PV extraction, root PVS and iterative deepening are methods of `SearchWorker`. Its entry point is
 
 ```cpp
-SearchResult find_best_move(Board &board, int maxDepth = MAX_SEARCH_DEPTH);
+SearchResult find_best_move(Board &board, int maxDepth = MAX_SEARCH_DEPTH,
+                            HelperPool *pool = nullptr);
 ```
 
 `MAX_SEARCH_DEPTH` (64) is the default iteration limit. An explicit `go depth N` overrides it. Recursive search separately guards against reaching 200 plies from the root or exhausting the board history.
@@ -639,6 +644,16 @@ The worker follows this sequence.
 8. The UCI wrapper observes the [ponder and infinite search rules](#search-integration) before returning, including on early exits.
 
 The search returns the best result found, which is normally the last completed iteration (see **Root Search** for when a partial iteration is used).
+
+### Lazy SMP
+
+With `Threads = 1`, the main worker runs alone and table accesses bypass synchronization. With more threads, the main worker handles terminal positions, root tablebase and book probes and the forced-move shortcut before starting helpers. Only the main worker manages the clock, reports iterations and chooses the final move.
+
+`HelperPool` in `search_pool.h` and `search_pool.cpp` publishes the root position, legal moves and depth limit together. Each helper has a private board, evaluation stack, node counter, history and killers. All workers search the same position and exchange results through the transposition table. Helpers rotate the root list to vary tie-breaking and periodically skip intermediate depths on staggered schedules. They keep the first and final requested depths. Worker timing can change the search tree and the selected move.
+
+The main worker requests helper cancellation when its search ends and waits for every helper before extracting the ponder reply. Helpers use a separate stop flag so ending an iteration sequence cannot release a pending UCI ponder or infinite search. Pool coordination uses a mutex and condition variables outside recursive search.
+
+UCI depth, score and PV describe the main worker. Node counts and NPS include helper work. Helpers publish counts every 2,048 nodes and on completion, so live totals can lag by up to 2,047 nodes per active helper.
 
 ### Negamax Search
 
@@ -703,7 +718,7 @@ Outside check, the engine checks for stalemate before using stand-pat. If a pawn
 
 ### Transposition Table
 
-`TT::Table` indexes two-entry buckets by Zobrist key. `probe()` copies a hit into a caller-owned `TTEntry`. The copy stays valid if a subsequent store replaces the bucket. Concurrent writes would still require synchronization.
+`TT::Table` indexes two-entry buckets by Zobrist key. `probe()` copies a hit into a caller-owned `TTEntry`. The copy stays valid if a subsequent store replaces the bucket. In parallel mode 65,536 atomic flags protect groups of buckets, with both slots of a bucket covered by the same flag. A probe or store tries once to acquire the flag. If busy, a probe reports a miss and a store skips the update. This prevents partial reads during replacement without waiting in the recursive search. The flags are allocated separately from the shared hash budget only when helpers are enabled.
 
 Bucket lookup, probing, storage and score conversions are defined inline in `tt.h`. Allocation and clearing live in `tt.cpp`.
 
@@ -883,7 +898,7 @@ The root loop performs four tasks.
 
 A **partially completed iteration** is used when search is stopped mid-iteration, but only if it found a move that genuinely beat the window, or if an earlier aspiration pass already proved a move. Otherwise the previous iteration's result is kept.
 
-Search generates the legal root list once and shares it with time management for the complexity adjustment. Each depth and aspiration retry copies the legal moves before ordering them so every pass starts in the original order.
+Search generates the legal root list once and shares it with time management for the complexity adjustment. Each depth and aspiration retry copies the legal moves before ordering them so the main worker starts every pass in the original order.
 
 ### Search Roadmap
 
@@ -892,7 +907,6 @@ Search generates the legal root list once and shares it with time management for
 - tuning of pruning and reduction margins
 - singular extensions
 - razoring
-- SMP parallel search
 - neural evaluation integration
 
 ---

@@ -3,6 +3,12 @@
 
 namespace Saherator::TT
 {
+    void Table::set_shared(bool shared)
+    {
+        if (!shared) stripes.reset();
+        else if (!stripes) stripes = std::make_unique<Stripe[]>(STRIPES);
+    }
+
     void Table::clear()
     {
         std::fill(entries.begin(), entries.end(), TTEntry{});

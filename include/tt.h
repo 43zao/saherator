@@ -1,6 +1,8 @@
 #pragma once
 #include "eval.h"
 #include <vector>
+#include <atomic>
+#include <memory>
 
 namespace Saherator::TT
 {
@@ -42,10 +44,31 @@ namespace Saherator::TT
         return score;
     }
 
-    // Resize and clear only between searches. Access is single-worker for now.
+    // Resize, clear and change sharing mode only between searches.
     class Table
     {
         std::vector<TTEntry> entries;
+
+        // Protect both entries during replacement. Contention costs a miss
+        // or a skipped store, never a wait. Single-thread searches bypass this.
+        static constexpr std::size_t STRIPES = 1 << 16;
+        struct Stripe { std::atomic_flag busy = ATOMIC_FLAG_INIT; };
+        std::unique_ptr<Stripe[]> stripes;
+
+        struct Access
+        {
+            Stripe *const stripe;
+            const bool acquired;
+
+            Access(Stripe *stripes, std::size_t index)
+                : stripe(stripes ? &stripes[(index >> 1) & (STRIPES - 1)] : nullptr),
+                  acquired(!stripe || !stripe->busy.test_and_set(std::memory_order_acquire)) {}
+            Access(const Access &) = delete;
+            ~Access()
+            {
+                if (stripe && acquired) stripe->busy.clear(std::memory_order_release);
+            }
+        };
 
         std::size_t bucket(U64 key) const
         {
@@ -55,11 +78,15 @@ namespace Saherator::TT
     public:
         void resize(int hashSizeMB);
         void clear();
+        void set_shared(bool shared);
 
         // Copy the hit so callers never hold a pointer into a replaceable bucket.
         bool probe(U64 key, TTEntry &hit) const
         {
-            const TTEntry *b = &entries[bucket(key)];
+            const auto index = bucket(key);
+            Access access(stripes.get(), index);
+            if (!access.acquired) return false;
+            const TTEntry *b = &entries[index];
             if (b[0].key == key) hit = b[0];
             else if (b[1].key == key) hit = b[1];
             else return false;
@@ -69,7 +96,10 @@ namespace Saherator::TT
         // Score must already be converted with score_to_tt().
         void store(U64 key, int depth, int score, TTFlag flag, Move best)
         {
-            TTEntry *b = &entries[bucket(key)];
+            const auto index = bucket(key);
+            Access access(stripes.get(), index);
+            if (!access.acquired) return;
+            TTEntry *b = &entries[index];
 
             TTEntry *same = nullptr;
             if (b[0].key == key) same = &b[0];

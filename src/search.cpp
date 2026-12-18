@@ -1,4 +1,5 @@
 #include "search.h"
+#include "search_pool.h"
 #include "attacks.h"
 #include "opening_book.h"
 #include "tablebase.h"
@@ -176,8 +177,7 @@ namespace Saherator::Search
 
     int SearchWorker::quiescence(Board &board, int alpha, int beta)
     {
-        state.nodes++;
-        if ((state.nodes & 2047) == 0) control.check_time();
+        visit_node();
 
         if (control.stopped()) return 0;
 
@@ -309,8 +309,7 @@ namespace Saherator::Search
         // Leaf: hand over before doing any per-node work.
         if (depth <= 0) return quiescence(board, alpha, beta);
 
-        state.nodes++;
-        if ((state.nodes & 2047) == 0) control.check_time();
+        visit_node();
 
         if (control.stopped()) return 0;
 
@@ -582,7 +581,10 @@ namespace Saherator::Search
         // Ordering swaps moves in place. Start each pass in generation order.
         MoveGen::MoveList moves;
         moves.count = rootMoves.count;
-        std::copy_n(rootMoves.moves, moves.count, moves.moves);
+        // Change tie-breaking among equally scored moves on helper threads.
+        const int offset = id == 0 ? 0 : id % moves.count;
+        std::rotate_copy(rootMoves.moves, rootMoves.moves + offset,
+                         rootMoves.moves + moves.count, moves.moves);
 
         // Previous iteration's best move first. The root is never stored in
         // the TT (negamax never searches it), so it has to be carried here.
@@ -648,19 +650,23 @@ namespace Saherator::Search
         return false;
     }
 
-    SearchResult SearchWorker::find_best_move(Board &board, int maxDepth)
+    void SearchWorker::reset_root(const Board &board)
+    {
+        state.nodes = 0;
+        state.rootPly = board.ply;
+        state.rootDepth = 0;
+        state.rootBestMove = 0;
+        if (state.rootPly < Board::MAX_PLY + 2) state.evalStack[state.rootPly] = NO_EVAL;
+    }
+
+    SearchResult SearchWorker::find_best_move(Board &board, int maxDepth, HelperPool *pool)
     {
         SearchResult best{};
         best.bestMove = 0;
         best.score = -Eval::INF;
         best.depth = 0;
 
-        state.nodes = 0;
-        state.rootPly = board.ply;
-        state.rootDepth = 0;
-        state.rootBestMove = 0;
-        if (state.rootPly < Board::MAX_PLY + 2) state.evalStack[state.rootPly] = NO_EVAL;
-
+        reset_root(board);
         MoveGen::MoveList rootMoves;
         Attacks::generate_legal_fast(board, rootMoves);
 
@@ -708,11 +714,47 @@ namespace Saherator::Search
             return best;
         }
 
+        if (pool && (pool->empty() || control.stopped())) pool = nullptr;
+        if (pool) pool->start(board, rootMoves, maxDepth);
+        best = search_iterations(board, rootMoves, maxDepth, pool);
+        if (pool) pool->finish();
+
+        // Stopped before depth 1 produced anything: never return a null move.
+        if (best.bestMove == 0)
+        {
+            best.bestMove = rootMoves.moves[0];
+            best.score = 0;
+            best.depth = 0;
+        }
+
+        // Ponder move: second PV move, validated against the legal moves.
+        Move pv[2];
+        const int pvLen = extract_pv(board, best.bestMove, pv, 2);
+        best.ponderMove = pvLen >= 2 ? pv[1] : 0;
+
+        return best;
+    }
+
+    SearchResult SearchWorker::search_iterations(Board &board, const MoveGen::MoveList &rootMoves,
+                                                 int maxDepth, HelperPool *pool)
+    {
+        SearchResult best{};
+        best.score = -Eval::INF;
+        auto &timer = control.timer;
+
         // iterative deepening
         for (int depth = 1; depth <= maxDepth; depth++)
         {
-            // Do not start an iteration that is unlikely to pay off in time.
-            if (depth > 1)
+            // Stagger helper depths to avoid duplicating the main search.
+            // Keep depth one for aspiration seeding and respect the final depth.
+            if (id != 0)
+            {
+                if (control.stopped()) break;
+                const int period = 3 + id % 4;
+                const int phase = ((id - 1) / 4) % period;
+                if (depth > 1 && depth < maxDepth && depth % period == phase) continue;
+            }
+            else if (depth > 1)
             {
                 control.check_time();
                 if (control.stopped() ||
@@ -721,7 +763,7 @@ namespace Saherator::Search
             }
 
             state.rootDepth = depth;
-            timer.begin_iteration();
+            if (id == 0) timer.begin_iteration();
 
             // aspiration window setup
             int delta = 20;
@@ -807,18 +849,24 @@ namespace Saherator::Search
                 break;
             }
 
-            timer.update_after_iteration({
-                depth,
-                depth > 1 ? std::abs(current.score - best.score) : 0,
-                depth > 1 && current.bestMove != best.bestMove,
-                aspirationResearches
-            });
+            if (id == 0)
+            {
+                timer.update_after_iteration({
+                    depth,
+                    depth > 1 ? std::abs(current.score - best.score) : 0,
+                    depth > 1 && current.bestMove != best.bestMove,
+                    aspirationResearches
+                });
+            }
 
             best = current;
             best.depth = depth;
             state.rootBestMove = best.bestMove;
 
-            SearchInfo info{depth, best.score, state.rootPly, state.nodes, timer.elapsed_ms()};
+            if (id != 0) continue;
+
+            const U64 nodes = state.nodes + (pool ? pool->nodes() : 0);
+            SearchInfo info{depth, best.score, state.rootPly, nodes, timer.elapsed_ms()};
             info.pvLength = extract_pv(board, best.bestMove, info.pv, std::min(depth, MAX_PV));
             report(info);
 
@@ -829,19 +877,6 @@ namespace Saherator::Search
                 if (mp > 0 && depth >= mp + 2) break;
             }
         }
-
-        // Stopped before depth 1 produced anything: never return a null move.
-        if (best.bestMove == 0)
-        {
-            best.bestMove = rootMoves.moves[0];
-            best.score = 0;
-            best.depth = 0;
-        }
-
-        // Ponder move: second PV move, validated against the legal moves.
-        Move pv[2];
-        const int pvLen = extract_pv(board, best.bestMove, pv, 2);
-        best.ponderMove = pvLen >= 2 ? pv[1] : 0;
 
         return best;
     }
