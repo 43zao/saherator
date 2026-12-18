@@ -1,6 +1,6 @@
 #pragma once
 
-#include "board.h"
+#include "movegen.h"
 #include <atomic>
 
 // Allocates thinking time from the current position and UCI time control.
@@ -54,8 +54,8 @@ namespace Saherator::TimeMan
     {
     public:
         void configure(const TimeControl &tc) { currentTC = tc; }
-        void start(const Board &board);
-        void ponderhit(const Board &board);
+        void start(const Board &board, const MoveGen::MoveList &rootMoves);
+        void ponderhit();
         void begin_iteration();
         void update_after_iteration(const IterationInfo &info);
         bool hard_limit_reached() const;
@@ -80,8 +80,8 @@ namespace Saherator::TimeMan
         double smoothedGrowthFactor = 2.50;
         int stableIterations = 0;
 
-        int allocate_position_time(const Board &board) const;
-        void install_budget(const Board &board);
+        int allocate_position_time(const Board &board, const MoveGen::MoveList &rootMoves) const;
+        void install_budget(const Board &board, int ms);
         void update_soft_time(int instability);
     };
 } // namespace Saherator::TimeMan

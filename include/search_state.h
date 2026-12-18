@@ -31,9 +31,9 @@ namespace Saherator::Search
             timer.configure(tc);
         }
 
-        void ponderhit(const Board &board)
+        void ponderhit()
         {
-            timer.ponderhit(board);
+            timer.ponderhit();
             pondering.store(false, std::memory_order_release);
         }
 

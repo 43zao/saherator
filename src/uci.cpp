@@ -548,9 +548,7 @@ namespace Saherator::UCI
 
             else if (command == "ponderhit")
             {
-                // Install the time budget before allowing the search thread
-                // to leave pondering mode.
-                control.ponderhit(board);
+                control.ponderhit();
             }
 
             //--------------------------------------------------

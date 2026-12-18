@@ -339,7 +339,7 @@ A `go` command with no depth, time or `infinite` parameters is treated as `go in
 
 The parsed time control is passed to the search module and used by the time manager to calculate the initial search budget.
 
-The complete time control is also stored by search so that the budget can be recalculated when pondering ends.
+The time manager retains the initial budget for use when pondering ends.
 
 ### Pondering
 
@@ -883,7 +883,7 @@ The root loop performs four tasks.
 
 A **partially completed iteration** is used when search is stopped mid-iteration, but only if it found a move that genuinely beat the window, or if an earlier aspiration pass already proved a move. Otherwise the previous iteration's result is kept.
 
-Root move information is also used by time management to estimate position complexity.
+Search generates the legal root list once and shares it with time management for the complexity adjustment. Each depth and aspiration retry copies the legal moves before ordering them so every pass starts in the original order.
 
 ### Search Roadmap
 
@@ -975,7 +975,7 @@ Search skips the next iteration if elapsed time plus 40% of its predicted cost r
 
 Pondering suspends both clock deadlines.
 
-On `ponderhit`, search recomputes the budget from the stored time control and current position, restarts the budget clock and then clears the pondering flag.
+On `ponderhit`, search restores the nominal soft deadline in clock mode, restarts the budget clock and then clears the pondering flag. The hard limit stays unchanged.
 
 ### Time Management Roadmap
 

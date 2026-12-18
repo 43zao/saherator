@@ -572,16 +572,17 @@ namespace Saherator::Search
     // ROOT SEARCH
     //--------------------------------------------------
 
-    SearchResult SearchWorker::search_root(Board &board, int depth, int alpha, int beta)
+    SearchResult SearchWorker::search_root(Board &board, const MoveGen::MoveList &rootMoves,
+                                           int depth, int alpha, int beta)
     {
         SearchResult result{};
         result.bestMove = 0;
         result.score = -Eval::INF;
 
+        // Ordering swaps moves in place. Start each pass in generation order.
         MoveGen::MoveList moves;
-        Attacks::generate_legal_fast(board, moves);
-
-        if (moves.count == 0) return result;
+        moves.count = rootMoves.count;
+        std::copy_n(rootMoves.moves, moves.count, moves.moves);
 
         // Previous iteration's best move first. The root is never stored in
         // the TT (negamax never searches it), so it has to be carried here.
@@ -660,12 +661,12 @@ namespace Saherator::Search
         state.rootBestMove = 0;
         if (state.rootPly < Board::MAX_PLY + 2) state.evalStack[state.rootPly] = NO_EVAL;
 
-        auto &timer = control.timer;
-        timer.start(board);
-        state.history.begin_search();
-
         MoveGen::MoveList rootMoves;
         Attacks::generate_legal_fast(board, rootMoves);
+
+        auto &timer = control.timer;
+        timer.start(board, rootMoves);
+        state.history.begin_search();
 
         // no legal move: checkmate or stalemate
         if (rootMoves.count == 0)
@@ -745,7 +746,7 @@ namespace Saherator::Search
             {
                 const int callAlpha = alpha;
 
-                current = search_root(board, depth, alpha, beta);
+                current = search_root(board, rootMoves, depth, alpha, beta);
 
                 if (control.stopped())
                 {

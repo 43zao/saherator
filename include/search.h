@@ -70,6 +70,7 @@ namespace Saherator::Search
         int mate_plies(int score) const;
         int extract_pv(Board &board, Move first, Move *pv, int maxLen) const;
         int search_node(Board &board, int depth, int alpha, int beta, bool canNull);
-        SearchResult search_root(Board &board, int depth, int alpha, int beta);
+        SearchResult search_root(Board &board, const MoveGen::MoveList &rootMoves,
+                                 int depth, int alpha, int beta);
     };
 } // namespace Saherator::Search
