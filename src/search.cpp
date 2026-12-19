@@ -14,11 +14,10 @@ namespace Saherator::Search
     // CONSTANTS
     //--------------------------------------------------
 
-    constexpr int TB_TT_DEPTH = 100;
-
+    constexpr int TB_TT_DEPTH = 101;
     constexpr int NO_EVAL = std::numeric_limits<int>::max();
     constexpr int MAX_SEARCH_PLY = 200;
-    constexpr int MAX_MOVES = 256;
+    constexpr int MAX_MOVES = MoveGen::MoveList::MAX_MOVES;
 
     // Pruning / reduction constants
     constexpr int RFP_MARGIN = 100;
@@ -646,7 +645,9 @@ namespace Saherator::Search
     static bool contains_move(const MoveGen::MoveList &list, Move move)
     {
         for (int i = 0; i < list.count; ++i)
+        {
             if (list.moves[i] == move) return true;
+        }
         return false;
     }
 

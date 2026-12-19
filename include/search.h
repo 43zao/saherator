@@ -69,7 +69,7 @@ namespace Saherator::Search
         TT::Table &table;
         SearchControl &control;
         InfoHandler report;
-        const int id; // Zero is the main worker.
+        const int id;   // Zero is the main worker.
         std::atomic<U64> publishedNodes{0};
 
         void visit_node()

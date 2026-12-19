@@ -80,7 +80,9 @@ namespace Saherator::Ordering
             // For promotions move_piece() is the promoted piece.
             const int promoType = piece_type(move_piece(move));
             if (promoType == 4)     // queen
+            {
                 return 1500000 + (captured != EMPTY ? piece_type(captured) : 0);
+            }
 
             return -100000 + promoType;     // underpromotions go last
         }

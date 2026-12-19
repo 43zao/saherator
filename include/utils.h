@@ -58,10 +58,10 @@ namespace Saherator
     constexpr U8 CASTLE_BQ = 8;
 
     // flags bits
-    constexpr unsigned FLAGS_MASK = 0x1F; // 5 bits
-    constexpr unsigned PIECE_MASK = 0xF;  // 4 bits for piece index (0..11)
-    constexpr unsigned SQ_MASK = 0x3F;    // 6 bits for squares (0..63)
-    constexpr unsigned CAP_NONE = 0xF;    // encoded "no capture" value (4 bits)
+    constexpr unsigned FLAGS_MASK = 0x1F;   // 5 bits
+    constexpr unsigned PIECE_MASK = 0xF;    // 4 bits for piece index (0..11)
+    constexpr unsigned SQ_MASK = 0x3F;      // 6 bits for squares (0..63)
+    constexpr unsigned CAP_NONE = 0xF;      // encoded "no capture" value (4 bits)
 
     // Move flags bitmask (in 20..24)
     constexpr U32 MF_CAPTURE = 1 << 0;
@@ -106,7 +106,9 @@ namespace Saherator
         result += static_cast<char>('a' + (to & 7));
         result += static_cast<char>('1' + (to >> 3));
         if (move_flags(move) & MF_PROMO)
+        {
             result += "pnbrqk"[move_piece(move) % 6];
+        }
         return result;
     }
 

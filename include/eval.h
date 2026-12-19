@@ -1,7 +1,7 @@
 #pragma once
 #include "board.h"
 
-// Handcrafted chess position evaluation.
+// Handcrafted and texel tuned chess position evaluation.
 
 // IMPLEMENTS:
 // PeSTO-inspired middlegame/endgame material values and PSTs
@@ -34,10 +34,7 @@ namespace Saherator::Eval
     constexpr int TB_BOUND = TB_WIN_SCORE - 1000;
     constexpr int INF = 32000;
 
-    //-----------------------------------------
     // MATERIAL VALUES
-    //-----------------------------------------
-
     // Piece order: pawn, knight, bishop, rook, queen, king.
 
     static constexpr int mgValue[6] = {
@@ -48,19 +45,14 @@ namespace Saherator::Eval
         94, 281, 297, 512, 936, 0
     };
 
-    //-----------------------------------------
     // PIECE-SQUARE TABLES
-    //-----------------------------------------
-
     // Generated during init_eval().
 
     extern int mgTable[12][64];
     extern int egTable[12][64];
 
-    //-----------------------------------------
     // PUBLIC FUNCTIONS
-    //-----------------------------------------
-
+    
     // Initializes passed-pawn masks and piece-square tables.
     void init_eval();
 

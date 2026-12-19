@@ -106,8 +106,7 @@ namespace Saherator::TimeMan
 
         // Avoid tiny searches when there is enough spendable time, without
         // allowing the minimum to consume the protected reserve.
-        thinkTime = std::max(
-            thinkTime, std::min(MIN_THINK_TIME, spendable));
+        thinkTime = std::max(thinkTime, std::min(MIN_THINK_TIME, spendable));
 
         return std::max(1, thinkTime);
     }

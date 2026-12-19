@@ -18,7 +18,9 @@ namespace Saherator::Search
         }
         work.notify_all();
         for (auto &helper : helpers)
+        {
             if (helper->thread.joinable()) helper->thread.join();
+        }
         helpers.clear();
         generation = 0;
         exiting = false;
@@ -62,7 +64,9 @@ namespace Saherator::Search
             maxDepth = depth;
             control.prepare({}, false);
             for (auto &helper : helpers)
+            {
                 helper->worker.publishedNodes.store(0, std::memory_order_relaxed);
+            }
             pending = static_cast<int>(helpers.size());
             ++generation;
         }
@@ -80,7 +84,9 @@ namespace Saherator::Search
     {
         U64 total = 0;
         for (const auto &helper : helpers)
+        {
             total += helper->worker.publishedNodes.load(std::memory_order_relaxed);
+        }
         return total;
     }
 
