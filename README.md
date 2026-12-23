@@ -90,6 +90,12 @@ To load the book at runtime, configure with `-DSAHERATOR_EMBED_OPENING_BOOK=OFF`
 
 For the file format, runtime configuration, and supported UCI options, see [Opening book support](docs/documentation.md#opening-book-support).
 
+## Testing
+
+Send `test` in the UCI console to run the [correctness checks and NPS benchmarks](docs/documentation.md#self-tests-and-benchmarks). Run `python3 tests/test_uci.py /path/to/Saherator` for the full suite with UCI integration checks.
+
+Use `go perft 5` for a move-by-move divide of the current position. The engine still answers `isready` while counting. Send `stop` to cancel.
+
 ## Roadmap
 
 - Transposition table entry aging

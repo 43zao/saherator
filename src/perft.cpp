@@ -3,6 +3,7 @@
 #include "attacks.h"
 #include <chrono>
 #include <iostream>
+#include <sstream>
 
 namespace Saherator::Perft
 {
@@ -26,14 +27,16 @@ namespace Saherator::Perft
         if (MoveGen::square_attacked(board, oppKing, movedSide)) stats.checks++;
     }
 
-    // Recursive perft
-    void perft_recursive(Board &board, int depth, PerftStats &stats)
+    // Poll once per internal node. Unwind every move before propagating a stop.
+    static bool count_nodes(Board &board, int depth, PerftStats &stats,
+                            const std::atomic<bool> *stop)
     {
         if (depth == 0)
         {
             stats.nodes++;
-            return;
+            return true;
         }
+        if (stop && stop->load(std::memory_order_relaxed)) return false;
 
         MoveGen::MoveList moves;
         Attacks::generate_legal_fast(board, moves);
@@ -45,26 +48,39 @@ namespace Saherator::Perft
             board.make_move(mv);
 
             // Only classify moves on the final ply.
-            if (depth == 1) classify_perft_move(board, mv, stats);
-
-            perft_recursive(board, depth - 1, stats);
-
+            bool complete = true;
+            if (depth == 1)
+            {
+                classify_perft_move(board, mv, stats);
+                ++stats.nodes;
+            }
+            else complete = count_nodes(board, depth - 1, stats, stop);
             board.unmake_move();
+            if (!complete) return false;
         }
+        return true;
     }
 
-    // Divide with statistics and timing
-    void perft_divide(Board &board, int depth)
+    void perft_recursive(Board &board, int depth, PerftStats &stats)
     {
-        if (depth < 1) return;
+        count_nodes(board, depth, stats, nullptr);
+    }
+
+    std::string perft_divide(Board &board, int depth, const std::atomic<bool> &stop,
+                             void (*reportMove)(const std::string &))
+    {
+        if (depth < 1 || depth > Board::MAX_PLY - board.ply)
+            return "info string invalid perft depth";
+
+        constexpr auto interrupted = "info string perft interrupted";
+        if (stop.load(std::memory_order_relaxed)) return interrupted;
 
         MoveGen::MoveList moves;
         Attacks::generate_legal_fast(board, moves);
 
-        U64 totalNodes = 0;
         PerftStats totalStats;
 
-        auto start = std::chrono::high_resolution_clock::now();
+        auto start = std::chrono::steady_clock::now();
 
         for (int i = 0; i < moves.count; i++)
         {
@@ -77,33 +93,44 @@ namespace Saherator::Perft
             // At depth 1, root moves are themselves the final ply.
             if (depth == 1) classify_perft_move(board, mv, stats);
 
-            perft_recursive(board, depth - 1, stats);
+            const bool complete = count_nodes(board, depth - 1, stats, &stop);
 
             board.unmake_move();
 
-            totalNodes += stats.nodes;
+            if (!complete || stop.load(std::memory_order_relaxed)) return interrupted;
             totalStats.add(stats);
 
-            std::cout << move_to_string(mv) << ": " << stats.nodes
-                      << "  (Captures: " << stats.captures
-                      << ", E.p.: " << stats.ep
-                      << ", Castles: " << stats.castles
-                      << ", Promotions: " << stats.promotions
-                      << ", Checks: " << stats.checks << ")\n";
+            std::ostringstream out;
+            out << move_to_string(mv) << ": " << stats.nodes
+                << "  (Captures: " << stats.captures
+                << ", E.p.: " << stats.ep
+                << ", Castles: " << stats.castles
+                << ", Promotions: " << stats.promotions
+                << ", Checks: " << stats.checks << ")";
+            reportMove(out.str());
         }
 
-        auto end = std::chrono::high_resolution_clock::now();
+        auto end = std::chrono::steady_clock::now();
         double elapsed = std::chrono::duration<double>(end - start).count();
 
-        std::cout << "\nTotal nodes: " << totalNodes << "\n";
-        std::cout << "Captures: " << totalStats.captures
-                  << ", E.p.: " << totalStats.ep
-                  << ", Castles: " << totalStats.castles
-                  << ", Promotions: " << totalStats.promotions
-                  << ", Checks: " << totalStats.checks << "\n";
+        std::ostringstream out;
+        out << "\nTotal nodes: " << totalStats.nodes << "\n";
+        out << "Captures: " << totalStats.captures
+            << ", E.p.: " << totalStats.ep
+            << ", Castles: " << totalStats.castles
+            << ", Promotions: " << totalStats.promotions
+            << ", Checks: " << totalStats.checks << "\n";
 
-        std::cout << "Time: " << elapsed << "s, Nodes/sec: "
-                  << (elapsed > 0.0 ? totalNodes / elapsed : 0.0) << "\n";
+        out << "Time: " << elapsed << "s, Nodes/sec: "
+            << (elapsed > 0.0 ? totalStats.nodes / elapsed : 0.0);
+        return out.str();
+    }
+
+    void perft_divide(Board &board, int depth)
+    {
+        const std::atomic<bool> stop{false};
+        auto print = [](const std::string &line) { std::cout << line << std::endl; };
+        print(perft_divide(board, depth, stop, print));
     }
 
     void perft_divide_plain(Board &board, int depth)

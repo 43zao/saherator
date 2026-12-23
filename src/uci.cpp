@@ -8,6 +8,7 @@
 #include "opening_book.h"
 #include "tablebase.h"
 #include "perft.h"
+#include "tests.h"
 
 #include <charconv>
 #include <sstream>
@@ -408,7 +409,11 @@ namespace Saherator::UCI
         {
             if (token == "perft")
             {
-                iss >> perftDepth;
+                if (!(iss >> perftDepth) || perftDepth < 1)
+                {
+                    uci_print("info string invalid perft depth");
+                    return;
+                }
             }
             else if (token == "depth")
             {
@@ -459,7 +464,10 @@ namespace Saherator::UCI
         // Perft execution
         if (perftDepth >= 0)
         {
-            Perft::perft_divide(board, perftDepth);
+            control.prepare({}, false);
+            searchThread = std::thread([board, perftDepth]() mutable {
+                uci_print(Perft::perft_divide(board, perftDepth, control.stopRequested, uci_print));
+            });
             return;
         }
 
@@ -595,10 +603,16 @@ namespace Saherator::UCI
             // DEBUG
             //--------------------------------------------------
 
+            else if (command == "test")
+            {
+                stop_search_thread();
+                Tests::run(ownBook);
+            }
             else if (command == "d")
             {
+                std::lock_guard<std::mutex> lock(coutMutex);
                 board.print_board();
-                uci_print("\nFEN: " + board.to_fen());
+                std::cout << "\nFEN: " << board.to_fen() << std::endl;
             }
         }
         stop_search_thread(); // Both quit and end of input.

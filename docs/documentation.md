@@ -21,7 +21,7 @@ Shared types and board operations live in `Saherator`. Each module uses a single
 | `Saherator::Tablebase` | Syzygy probing through Fathom |
 | `Saherator::UCI` | Protocol handling |
 | `Saherator::Perft` | Move tree counts and divide output |
-| `Saherator::Tests` | Board and move generation diagnostics |
+| `Saherator::Tests` | Self-tests and NPS benchmarks |
 
 The sections below use names relative to each module. File-local functions and mutable state use `static` in the implementation file.
 
@@ -241,6 +241,7 @@ The Šaherator engine supports the Universal Chess Interface protocol, which all
 - `position (startpos / fen ...) (moves ...)`
 - `go (perft / depth / movetime / time control / movestogo / infinite / ponder)`
 - `ponderhit`
+- `test`
 - `stop`
 - `quit`
 
@@ -293,9 +294,19 @@ The parser reports illegal moves on standard error, skips them and continues fro
 
 If a move cannot be matched against the legal move list, `parse_move()` returns `0`.
 
+### Self-tests and benchmarks
+
+Send `test` to stop any current search or perft and run the suite synchronously. It checks startup tables, board state and undo, move generation, perft statistics, evaluation, SEE, ordering, transposition tables, time controls, search, Lazy SMP, Polyglot and Syzygy. The tests use private boards, workers and hash tables. They temporarily disable book moves during search and restore the original `OwnBook` setting.
+
+Each group reports `PASS`, `FAIL` or `SKIP`. The last line starts with `info string test PASS` or `info string test FAIL` and gives the counts. A live book probe needs an enabled book with a starting position entry. The live Syzygy test needs KQvK WDL and DTZ files and is skipped when Syzygy is unavailable.
+
+The `info string bench` lines report nodes, elapsed milliseconds and NPS. Perft uses startpos at depth 5 and Kiwipete at depth 4. The search benchmark uses three positions at depth 10 with one thread and a fresh 4 MB hash table for each position. Speed is informational and varies with hardware and system load.
+
+To also check the UCI process, run `python3 tests/test_uci.py /path/to/Saherator`. This standard-library script runs the built-in suite, checks protocol responses and cancellation, and exits with a nonzero status on failure.
+
 ### Perft
 
-Run `go perft <depth>` with a positive depth. It runs synchronously on the UCI thread. Each root move gets a node count and final-ply counts for captures, en passant captures, castling, promotions and checks. The summary includes totals, elapsed time and nodes per second.
+Run `go perft <depth>` with a positive depth. The worker counts a copy of the position while the UCI loop continues answering commands such as `isready`. Each root move prints as soon as its count finishes. The final summary includes nodes, captures, en passant captures, castles, promotions, checks, elapsed time and NPS. Wait for the `Time:` line before starting another run. Sending `stop`, another `go`, `ucinewgame` or `quit` during the count cancels it and prints `info string perft interrupted` without a final summary. Completed move lines remain visible.
 
 These checks matched Stockfish for every root move.
 
@@ -307,6 +318,11 @@ These checks matched Stockfish for every root move.
 ```text
 position startpos
 go perft 5
+```
+
+After the first divide completes, try Kiwipete.
+
+```text
 position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1
 go perft 4
 ```

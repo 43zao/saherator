@@ -1,0 +1,750 @@
+#include "tests.h"
+#include "attacks.h"
+#include "opening_book.h"
+#include "perft.h"
+#include "search_pool.h"
+#include "tablebase.h"
+#include "uci.h"
+
+#include <algorithm>
+#include <chrono>
+#include <iostream>
+#include <random>
+#include <thread>
+#include <stdexcept>
+#include <vector>
+
+namespace Saherator::Tests
+{
+    constexpr auto KIWIPETE = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
+    constexpr auto CASTLES = "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 7 15";
+    constexpr auto EP = "k7/8/8/3pP3/8/8/8/4K3 w - d6 0 2";
+    constexpr auto PINNED_EP = "k3r3/8/8/3pP3/8/8/8/4K3 w - d6 0 2";
+    constexpr auto PROMOTION = "1r5k/P7/8/8/8/8/8/4K3 w - - 0 1";
+    constexpr auto MATE = "7k/6Q1/5K2/8/8/8/8/8 b - - 100 51";
+    constexpr auto STALEMATE = "7k/5Q2/6K1/8/8/8/8/8 b - - 1 1";
+    constexpr auto MIDDLEGAME = "r1bq1rk1/pp2bppp/2n1pn2/2pp4/3P4/2PBPN2/PP1N1PPP/R1BQ1RK1 w - - 2 9";
+
+    // Unlike assert(), these checks also run in release builds.
+    #define CHECK(expr) do { if (!(expr)) throw std::runtime_error( \
+        std::string(#expr) + " (tests.cpp line " + std::to_string(__LINE__) + ")"); } while (false)
+
+    struct Suite
+    {
+        int passed = 0, failed = 0, skipped = 0;
+
+        template<class Function>
+        void test(const std::string &name, Function body)
+        {
+            try
+            {
+                body();
+                ++passed;
+                std::cout << "info string PASS " << name << std::endl;
+            }
+            catch (const std::exception &e)
+            {
+                ++failed;
+                std::cout << "info string FAIL " << name << " - " << e.what() << std::endl;
+            }
+        }
+
+        void summary() const
+        {
+            std::cout << "info string test " << (failed ? "FAIL" : "PASS")
+                      << " passed " << passed << " failed " << failed
+                      << " skipped " << skipped << std::endl;
+        }
+
+        void skip(const char *reason)
+        {
+            ++skipped;
+            std::cout << "info string SKIP " << reason << std::endl;
+        }
+    };
+
+    static Board position(const char *fen = STARTFEN)
+    {
+        Board b;
+        if (!b.init_from_fen(fen)) throw std::runtime_error(std::string("invalid FEN ") + fen);
+        return b;
+    }
+
+    static Move legal(Board &b, const std::string &uci)
+    {
+        Move m = UCI::parse_move(b, uci);
+        if (!m) throw std::runtime_error("missing move " + uci + " in " + b.to_fen());
+        return m;
+    }
+
+    // Compare against freshly parsed state, including the full recomputed hash.
+    static void verify(const Board &b, const std::string &fen, int ply)
+    {
+        Board ref = position(fen.c_str());
+        if (b.to_fen() != fen || b.ply != ply)
+            throw std::runtime_error("expected " + fen + " ply " + std::to_string(ply) +
+                                     ", got " + b.to_fen() + " ply " + std::to_string(b.ply));
+        if (b.zobrist != ref.zobrist) throw std::runtime_error("hash mismatch in " + fen);
+        CHECK(std::equal(b.pieces, b.pieces + 12, ref.pieces));
+        CHECK(std::equal(b.occ, b.occ + 3, ref.occ));
+        CHECK(std::equal(b.piece_at, b.piece_at + 64, ref.piece_at));
+    }
+
+    static void utilities()
+    {
+        U64 bits = 0;
+        set_bit(bits, 0);
+        set_bit(bits, 63);
+        set_bit(bits, 32);
+        clear_bit(bits, 32);
+        CHECK(bit_count(bits) == 2 && bit_scan_reverse(bits) == 63);
+        CHECK(pop_lsb(bits) == 0 && pop_lsb(bits) == 63 && !bits);
+        CHECK(move_to_string(0) == "0000");
+        Move m = encode_move(49, 56, W_N, B_R, MF_PROMO | MF_CAPTURE);
+        CHECK(move_from(m) == 49 && move_to(m) == 56);
+        CHECK(move_piece(m) == W_N && move_captured(m) == B_R);
+        CHECK(move_flags(m) == (MF_PROMO | MF_CAPTURE) && move_to_string(m) == "b7a8n");
+        Board b = position();
+        CHECK(legal(b, "e2e4") == encode_move(12, 28, W_P, EMPTY, MF_PAWN2));
+        CHECK(!UCI::parse_move(b, "e2e5") && !UCI::parse_move(b, "e7e5"));
+    }
+
+    // Reference rays use only file/rank arithmetic, independent of magic tables.
+    static U64 rays(int sq, U64 blockers, bool diagonal, bool omitEdges)
+    {
+        U64 mask = 0;
+        auto inside = [](int x) { return x >= 0 && x < 8; };
+        for (int dx = -1; dx <= 1; ++dx)
+            for (int dy = -1; dy <= 1; ++dy)
+            {
+                if ((!dx && !dy) || (dx != 0 && dy != 0) != diagonal) continue;
+                for (int x = sq % 8 + dx, y = sq / 8 + dy; inside(x) && inside(y); x += dx, y += dy)
+                {
+                    if (omitEdges && (!inside(x + dx) || !inside(y + dy))) break;
+                    U64 bit = 1ULL << (8 * y + x);
+                    mask |= bit;
+                    if (blockers & bit) break;
+                }
+            }
+        return mask;
+    }
+
+    static void attack_tables()
+    {
+        for (int a = 0; a < 64; ++a)
+        {
+            for (bool bishop : {false, true})
+            {
+                U64 mask = rays(a, 0, bishop, true);
+                CHECK(mask == (bishop ? MoveGen::bishopMasks[a] : MoveGen::rookMasks[a]));
+                U64 occ = 0;
+                do
+                {
+                    U64 actual = bishop ? MoveGen::get_bishop_attacks(a, occ)
+                                        : MoveGen::get_rook_attacks(a, occ);
+                    CHECK(actual == rays(a, occ, bishop, false));
+                    occ = (occ - mask) & mask; // enumerate every blocker subset
+                } while (occ);
+            }
+            for (int b = 0; b < 64; ++b)
+            {
+                int dx = std::abs(b % 8 - a % 8), dy = b / 8 - a / 8;
+                U64 bit = 1ULL << b;
+                CHECK(bool(MoveGen::get_knight_attacks(a) & bit) == (dx * std::abs(dy) == 2));
+                CHECK(bool(MoveGen::get_king_attacks(a) & bit) == (std::max(dx, std::abs(dy)) == 1));
+                for (Color side : {WHITE, BLACK})
+                {
+                    int step = side == WHITE ? 1 : -1;
+                    bool home = a / 8 == (side == WHITE ? 1 : 6);
+                    CHECK(bool(MoveGen::get_pawn_moves(side, a) & bit) ==
+                          (dx == 0 && (dy == step || (home && dy == 2 * step))));
+                    bool attacks = dx == 1 && dy == step;
+                    CHECK(bool(MoveGen::get_pawn_attacks(side, a) & bit) == attacks);
+                    CHECK(bool(MoveGen::get_pawn_attackers(side, b) & (1ULL << a)) == attacks);
+                }
+                U64 between = 0, line = 0;
+                if (a != b && (!dx || !dy || dx == std::abs(dy)))
+                {
+                    int step = (b - a) / std::max(dx, std::abs(dy));
+                    for (int i = a + step; i != b; i += step) between |= 1ULL << i;
+                    line = between | (1ULL << a) | bit;
+                }
+                CHECK(Attacks::betweenBB[a][b] == between && Attacks::lineBB[a][b] == line);
+            }
+        }
+    }
+
+    static void zobrist_keys()
+    {
+        // Check the actual startup keys before constructing any test positions.
+        std::vector<U64> keys{zobSide};
+        for (auto &piece : zobPiece) keys.insert(keys.end(), piece, piece + 64);
+        keys.insert(keys.end(), zobEp, zobEp + 64);
+        keys.insert(keys.end(), zobCastling, zobCastling + 16);
+        std::sort(keys.begin(), keys.end());
+        CHECK(keys.front() != 0 && std::adjacent_find(keys.begin(), keys.end()) == keys.end());
+    }
+
+    static void board_state()
+    {
+        Board b = position();
+        CHECK(b.to_fen() == STARTFEN && b.occ[WHITE] == 0xffff && b.occ[BLACK] == 0xffff000000000000ULL);
+        CHECK(b.zobrist && b.castling == 15 && b.ep == -1 && b.fullmove == 1);
+        for (auto invalid : {"", "8/8/8/8/8/8/8/8 x - - 0 1", "X7 w - - 0 1",
+                             "8 w Z - 0 1", "8 b - i6 0 1", "8 w - - 256 1", "8 w - - 0 0"})
+            CHECK(!b.init_from_fen(invalid));
+
+        b = position(EP);
+        CHECK(b.zobrist != position("k7/8/8/3pP3/8/8/8/4K3 w - - 0 2").zobrist);
+        b.make_null_move();
+        verify(b, "k7/8/8/3pP3/8/8/8/4K3 b - - 1 2", 1);
+        b.make_null_move();
+        verify(b, "k7/8/8/3pP3/8/8/8/4K3 w - - 2 3", 2);
+        b.unmake_null_move();
+        b.unmake_null_move();
+        verify(b, EP, 0);
+        Board pinned = position(PINNED_EP);
+        Board noEp = position("k3r3/8/8/3pP3/8/8/8/4K3 w - - 0 2");
+        CHECK(pinned.zobrist == noEp.zobrist && !UCI::parse_move(pinned, "e5d6"));
+        CHECK(OpeningBook::polyglot_hash(pinned) != OpeningBook::polyglot_hash(noEp));
+        CHECK(position(CASTLES).zobrist != position("r3k2r/8/8/8/8/8/8/R3K2R w - - 7 15").zobrist);
+    }
+
+    static void special_moves()
+    {
+        struct Case { const char *fen, *move, *after; };
+        const Case cases[] = {
+            {CASTLES, "e1g1", "r3k2r/8/8/8/8/8/8/R4RK1 b kq - 8 15"},
+            {CASTLES, "a1a8", "R3k2r/8/8/8/8/8/8/4K2R b Kk - 0 15"},
+            {"r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 7 15", "e8c8", "2kr3r/8/8/8/8/8/8/R3K2R w KQ - 8 16"},
+            {"k7/3p4/8/4P3/8/8/8/4K3 b - - 0 1", "d7d5", EP},
+            {EP, "e5d6", "k7/8/3P4/8/8/8/8/4K3 b - - 0 2"},
+            {PROMOTION, "a7b8n", "1N5k/8/8/8/8/8/8/4K3 b - - 0 1"},
+            {"4k3/8/8/8/8/8/p7/7K b - - 0 5", "a2a1q", "4k3/8/8/8/8/8/8/q6K w - - 0 6"}
+        };
+        for (auto c : cases)
+        {
+            Board b = position(c.fen);
+            b.make_move(legal(b, c.move));
+            verify(b, c.after, 1);
+            b.unmake_move();
+            verify(b, c.fen, 0);
+        }
+        Board b = position("k4r2/8/8/8/8/8/8/4K2R w K - 0 1");
+        CHECK(!UCI::parse_move(b, "e1g1")); // crossing an attacked square
+        b = position("k3r3/8/8/8/1b6/8/8/R3K3 w - - 0 1");
+        CHECK(bit_count(Attacks::attackers_to(b, 4, b.occ[BOTH], BLACK)) == 2);
+        MoveGen::MoveList moves;
+        Attacks::generate_legal_fast(b, moves);
+        CHECK(moves.count > 0);
+        for (int i = 0; i < moves.count; ++i) CHECK(move_piece(moves.moves[i]) == W_K);
+    }
+
+    static std::vector<Move> sorted(const MoveGen::MoveList &list)
+    {
+        std::vector<Move> result(list.moves, list.moves + list.count);
+        std::sort(result.begin(), result.end());
+        CHECK(std::adjacent_find(result.begin(), result.end()) == result.end());
+        return result;
+    }
+
+    static void move_generation()
+    {
+        // Fixed walks make failures reproducible without touching the engine RNG.
+        std::mt19937 rng(43);
+        for (auto fen : {STARTFEN, KIWIPETE, EP, PINNED_EP, PROMOTION, CASTLES, STALEMATE, MATE})
+        {
+            Board b = position(fen);
+            std::vector<std::string> path;
+            for (int ply = 0; ply < 64; ++ply)
+            {
+                MoveGen::MoveList fast, slow, captures;
+                Attacks::generate_legal_fast(b, fast);
+                MoveGen::generate_legal(b, slow);
+                auto moves = sorted(fast);
+                if (moves != sorted(slow)) throw std::runtime_error("legal move mismatch in " + b.to_fen());
+                if (!Attacks::is_in_check(b)) CHECK(Attacks::is_stalemate(b) == moves.empty());
+                for (bool promotions : {false, true})
+                {
+                    Attacks::generate_captures(b, captures, promotions);
+                    std::vector<Move> expected;
+                    for (Move m : moves)
+                        if (move_flags(m) & (MF_CAPTURE | (promotions ? MF_PROMO : 0))) expected.push_back(m);
+                    if (expected != sorted(captures)) throw std::runtime_error("capture mismatch in " + b.to_fen());
+                }
+                if (moves.empty()) break;
+                path.push_back(b.to_fen());
+                Move m = moves[rng() % moves.size()];
+                CHECK(legal(b, move_to_string(m)) == m);
+                b.make_move(m);
+                verify(b, b.to_fen(), ply + 1);
+                CHECK(!MoveGen::square_attacked(b, MoveGen::find_king_sq(b, opposite(b.stm)), b.stm));
+            }
+            while (!path.empty())
+            {
+                b.unmake_move();
+                verify(b, path.back(), static_cast<int>(path.size()) - 1);
+                path.pop_back();
+            }
+            verify(b, fen, 0);
+        }
+    }
+
+    static void evaluation()
+    {
+        for (int type = 0; type < 6; ++type)
+        {
+            int index = 2 * type;
+            bool variedMg = false, variedEg = false;
+            for (int sq = 0; sq < 64; ++sq)
+            {
+                CHECK(Eval::mgTable[index][sq] == Eval::mgTable[index + 1][sq ^ 56]);
+                CHECK(Eval::egTable[index][sq] == Eval::egTable[index + 1][sq ^ 56]);
+                if (Eval::mgTable[index][sq] != Eval::mgTable[index][0]) variedMg = true;
+                if (Eval::egTable[index][sq] != Eval::egTable[index][0]) variedEg = true;
+            }
+            CHECK(variedMg && variedEg);
+        }
+        int tempo = Eval::evaluate(position());
+        CHECK(tempo >= 0 && tempo < 50);
+        int score = Eval::evaluate(position("7k/8/8/8/8/8/2Q5/K7 w - - 0 1"));
+        CHECK(score > 700 && score < Eval::TB_BOUND);
+        CHECK(score == Eval::evaluate(position("k7/2q5/8/8/8/8/8/7K b - - 0 1")));
+        CHECK(score + Eval::evaluate(position("7k/8/8/8/8/8/2Q5/K7 b - - 0 1")) == 2 * tempo);
+        CHECK(Eval::evaluate(position("7k/3P4/8/8/8/8/8/K7 w - - 0 1")) >
+              Eval::evaluate(position("7k/8/8/8/8/8/3P4/K7 w - - 0 1")));
+    }
+
+    static void exchanges()
+    {
+        struct Case { const char *fen, *move; int gain; };
+        const Case cases[] = {
+            {EP, "e5d6", 100}, {CASTLES, "e1c1", 0},
+            {PROMOTION, "a7b8q", 1300}, {PROMOTION, "a7b8n", 720},
+            {"7k/8/2p5/3p4/4Q3/8/8/K7 w - - 0 1", "e4d5", -800},
+            {"7k/8/2p5/3p4/4P3/8/8/K7 w - - 0 1", "e4d5", 0},
+            {"2k5/8/2p5/3p4/4Q3/8/8/K1R5 w - - 0 1", "e4d5", 100}, // pinned defender
+            {"7k/8/2p5/3p4/4P3/5B2/8/K7 w - - 0 1", "e4d5", 100} // x-ray
+        };
+        for (auto c : cases)
+        {
+            Board b = position(c.fen);
+            Move m = legal(b, c.move);
+            CHECK(SEE::see(b, m) == c.gain);
+            for (int t : {c.gain - 1, c.gain, c.gain + 1, 0})
+                CHECK(SEE::see_ge(b, m, t) == (c.gain >= t));
+        }
+    }
+
+    static void ordering()
+    {
+        Board b = position();
+        Move a = legal(b, "e2e4"), d = legal(b, "d2d4"), n = legal(b, "g1f3");
+        Ordering::History h;
+        h.record_cutoff(WHITE, 0, a, 4, &n, 1);
+        h.record_cutoff(WHITE, 0, d, 3, nullptr, 0);
+        CHECK(h.killers[0][0] == d && h.killers[0][1] == a);
+        CHECK(h.score(WHITE, a) > 0 && h.score(WHITE, n) < 0 && !h.score(BLACK, a));
+        MoveGen::MoveList moves;
+        Attacks::generate_legal_fast(b, moves);
+        int scores[MoveGen::MoveList::MAX_MOVES];
+        Ordering::score_moves(b, moves, scores, h, n);
+        for (int i = 0; i < moves.count; ++i)
+        {
+            Ordering::pick_move(moves, scores, i);
+            CHECK(!i || scores[i] <= scores[i - 1]);
+            CHECK(scores[i] == Ordering::score_move<false>(b, moves.moves[i], n, h));
+        }
+        CHECK(moves.moves[0] == n && moves.moves[1] == d && moves.moves[2] == a);
+        int before = h.score(WHITE, a);
+        h.begin_search();
+        CHECK(h.score(WHITE, a) == before / 2 && !h.killers[0][0]);
+        h.clear();
+        CHECK(!h.score(WHITE, a));
+        b = position("7k/8/2p5/3p4/4Q3/8/8/K7 w - - 0 1");
+        Move losing = legal(b, "e4d5");
+        CHECK(Ordering::losing_capture(Ordering::score_move<true>(b, losing, 0, h)));
+        int score = Ordering::score_move<false>(b, losing, 0, h);
+        CHECK(Ordering::below_see(losing, score, 0) && !Ordering::below_see(losing, score, -800));
+    }
+
+    static void transpositions()
+    {
+        TT::Table table;
+        TT::TTEntry hit;
+        table.resize(TT::MIN_HASH_SIZE);
+        for (bool shared : {false, true})
+        {
+            table.set_shared(shared);
+            // Differ only in high bits so the three keys share a two-entry bucket.
+            constexpr U64 a = 43, b = a + (1ULL << 40), c = b + (1ULL << 40);
+            CHECK(!table.probe(a, hit));
+            table.store(a, 6, 30, TT::TT_EXACT, 123);
+            table.store(a, 2, 20, TT::TT_ALPHA, 456);
+            CHECK(table.probe(a, hit) && hit.score == 30 && hit.flag == TT::TT_EXACT);
+            table.store(a, 7, 40, TT::TT_BETA, 0);
+            CHECK(table.probe(a, hit) && hit.bestMove == 123 && hit.flag == TT::TT_BETA && hit.depth == 7);
+            table.store(b, 3, 20, TT::TT_ALPHA, 456);
+            CHECK(table.probe(b, hit) && hit.key == b && hit.flag == TT::TT_ALPHA);
+            table.store(c, 1, 0, TT::TT_EXACT, 789);
+            CHECK(table.probe(a, hit) && table.probe(c, hit) && !table.probe(b, hit));
+            table.clear();
+            CHECK(!table.probe(a, hit) && !table.probe(c, hit));
+        }
+        for (int sign : {-1, 1})
+            for (int score : {100, Eval::TB_WIN_SCORE - 20, Eval::MATE_SCORE - 10})
+            {
+                int stored = TT::score_to_tt(sign * score, 7);
+                CHECK(TT::score_from_tt(stored, 7) == sign * score);
+                CHECK(TT::score_from_tt(stored, 4) == sign * (score + (score >= Eval::TB_BOUND ? 3 : 0)));
+            }
+    }
+
+    static void time_control()
+    {
+        Board b = position();
+        TimeMan::TimeControl tc;
+        CHECK(TimeMan::allocate_time(b, tc) == -1);
+        tc.wtime = 60000;
+        tc.btime = 1;
+        int base = TimeMan::allocate_time(b, tc);
+        CHECK(base > 0 && base < tc.wtime);
+        b.make_move(legal(b, "e2e4"));
+        CHECK(TimeMan::allocate_time(b, tc) == 1);
+        b.unmake_move();
+        tc.winc = 1000;
+        CHECK(TimeMan::allocate_time(b, tc) > base);
+        tc.movestogo = 5;
+        CHECK(TimeMan::allocate_time(b, tc) > 2 * base);
+        CHECK(TimeMan::adjust_time_for_complexity(b, tc, base, 48, 10) > base);
+        tc.movetime = 1;
+        CHECK(TimeMan::allocate_time(b, tc) == 1);
+        CHECK(TimeMan::adjust_time_for_complexity(b, tc, 1, 48, 10) == 1);
+
+        MoveGen::MoveList moves;
+        Attacks::generate_legal_fast(b, moves);
+        Search::SearchControl control;
+        control.prepare(tc, true);
+        control.timer.start(b, moves);
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        control.check_time();
+        CHECK(control.timer.hard_limit_reached() && control.is_pondering() && !control.stopped());
+        control.ponderhit();
+        CHECK(!control.is_pondering() && !control.timer.clock_mode());
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        control.check_time();
+        CHECK(control.stopped() && control.timer.should_stop_before_next_iteration());
+        tc = {};
+        tc.infinite = true;
+        control.prepare(tc, false);
+        control.timer.start(b, moves);
+        CHECK(!control.stopped() && control.timer.infinite() && !control.timer.timed());
+        CHECK(!control.timer.should_stop_before_next_iteration());
+    }
+
+    static void polyglot()
+    {
+        Board start = position();
+        CHECK(OpeningBook::polyglot_hash(start) == 0x463b96181691fc9cULL);
+        Move m = 0;
+        CHECK(!OpeningBook::decode_polyglot_move(start, 0, m));
+        start.make_move(legal(start, "e2e4"));
+        CHECK(OpeningBook::polyglot_hash(start) == 0x823c9b50fd114196ULL);
+        for (auto fen : {KIWIPETE, CASTLES, EP, PROMOTION})
+        {
+            Board b = position(fen);
+            MoveGen::MoveList list;
+            Attacks::generate_legal_fast(b, list);
+            for (Move expected : sorted(list))
+            {
+                U16 raw = OpeningBook::encode_polyglot_move(b, expected);
+                CHECK(OpeningBook::decode_polyglot_move(b, raw, m) && m == expected);
+            }
+        }
+        Board castles = position(CASTLES);
+        CHECK(OpeningBook::encode_polyglot_move(castles, legal(castles, "e1g1")) == (4 << 6 | 7));
+    }
+
+    static void tablebases(Suite &suite)
+    {
+        using Status = Tablebase::RootStatus;
+        int wdl = 0;
+        Move move = 0;
+        constexpr auto queenEnding = "7k/8/8/8/8/8/2Q5/K7 w - - 0 1";
+        suite.test("Syzygy probe restrictions", [&] {
+            Board b = position(queenEnding);
+            CHECK(!Tablebase::probe_wdl(position(CASTLES), wdl));
+            CHECK(Tablebase::probe_root(position(), move, wdl) == Status::Unavailable && !move);
+            CHECK(!Tablebase::probe_wdl(position(STALEMATE), wdl));
+            if (!Tablebase::largest())
+            {
+                CHECK(!Tablebase::probe_wdl(b, wdl));
+                CHECK(Tablebase::probe_root(b, move, wdl) == Status::Unavailable);
+            }
+        });
+        if (!Tablebase::largest()) suite.skip("KQvK probes (Syzygy unavailable)");
+        else suite.test("Syzygy KQvK WDL and root move", [&] {
+            Board b = position(queenEnding);
+            CHECK(Tablebase::probe_wdl(b, wdl) && wdl == 2);
+            CHECK(Tablebase::probe_root(b, move, wdl) == Status::MoveFound && wdl == 2);
+            CHECK(move && legal(b, move_to_string(move)) == move);
+            b.make_move(move);
+            CHECK(Tablebase::probe_root(b, move, wdl) == Status::MoveFound && wdl == -2);
+        });
+    }
+
+    // Search uses a plain function pointer for reporting. Helpers never report.
+    static thread_local Search::SearchInfo lastInfo{};
+
+    struct SearchFixture
+    {
+        TT::Table table;
+        Search::SearchControl control;
+        Search::SearchWorker worker{table, control, [](const Search::SearchInfo &info) { lastInfo = info; }};
+
+        SearchFixture()
+        {
+            table.resize(TT::MIN_HASH_SIZE);
+            control.prepare({}, false);
+            lastInfo = {};
+        }
+    };
+
+    static void terminal_positions()
+    {
+        SearchFixture f;
+        for (auto fen : {MATE, STALEMATE})
+        {
+            Board b = position(fen);
+            int expected = fen == MATE ? -Eval::MATE_SCORE : 0;
+            CHECK(Attacks::is_in_check(b) == (fen == MATE));
+            CHECK(f.worker.quiescence(b, -Eval::INF, Eval::INF) == expected);
+            CHECK(f.worker.negamax(b, 2, -Eval::INF, Eval::INF) == expected);
+            auto result = f.worker.find_best_move(b, 3);
+            CHECK(!result.bestMove && !result.ponderMove && result.score == expected);
+            verify(b, fen, 0);
+        }
+        Board b = position("7k/8/8/8/8/8/2Q5/K7 w - - 100 51");
+        CHECK(f.worker.negamax(b, 2, -Eval::INF, Eval::INF) == 0);
+        CHECK(f.worker.quiescence(b, -Eval::INF, Eval::INF) == 0);
+
+        // A cycle inside the search tree is a draw even with a material advantage.
+        b = position("6nk/8/8/8/8/8/2Q5/K5N1 w - - 1 1");
+        CHECK(Eval::evaluate(b) > 500);
+        for (auto uci : {"g1f3", "g8f6", "f3g1", "f6g8"}) b.make_move(legal(b, uci));
+        CHECK(b.zobrist == b.undo_stack[0].zobrist);
+        CHECK(f.worker.negamax(b, 2, -Eval::INF, Eval::INF) == 0);
+        CHECK(f.worker.quiescence(b, -Eval::INF, Eval::INF) == 0);
+    }
+
+    static void search_bounds()
+    {
+        SearchFixture f;
+        Board b = position();
+        TT::TTEntry hit;
+        int score = f.worker.negamax(b, 3, -Eval::INF, Eval::INF);
+        CHECK(f.table.probe(b.zobrist, hit) && hit.score == score && hit.flag == TT::TT_EXACT);
+        CHECK(hit.bestMove && legal(b, move_to_string(hit.bestMove)) == hit.bestMove);
+        f.worker.new_game();
+        CHECK(!f.table.probe(b.zobrist, hit));
+        // Two-centipawn windows keep non-PV pruning from bypassing the TT store.
+        CHECK(f.worker.negamax(b, 3, -502, -500) >= -500);
+        CHECK(f.table.probe(b.zobrist, hit) && hit.flag == TT::TT_BETA);
+        f.worker.new_game();
+        CHECK(f.worker.negamax(b, 3, 500, 502) <= 500);
+        CHECK(f.table.probe(b.zobrist, hit) && hit.flag == TT::TT_ALPHA);
+        verify(b, STARTFEN, 0);
+    }
+
+    static void tactics()
+    {
+        SearchFixture f;
+        Board b = position();
+        for (auto uci : {"f2f3", "e7e5", "g2g4"}) b.make_move(legal(b, uci));
+        auto fen = b.to_fen();
+        auto result = f.worker.find_best_move(b, 4);
+        verify(b, fen, 3);
+        CHECK(result.bestMove == legal(b, "d8h4") && result.score == Eval::MATE_SCORE - 4);
+        CHECK(!result.ponderMove && lastInfo.rootPly == 3 && lastInfo.pvLength == 1);
+        b.make_move(result.bestMove);
+        CHECK(f.worker.quiescence(b, -Eval::INF, Eval::INF) == -Eval::MATE_SCORE + 4);
+
+        for (auto testFen : {"7k/8/8/8/8/8/3q4/K2R4 w - - 1 1",
+                             "7k/P7/8/8/8/8/8/4K3 w - - 1 1"})
+        {
+            b = position(testFen);
+            int standPat = Eval::evaluate(b);
+            CHECK(f.worker.quiescence(b, -Eval::INF, Eval::INF) > standPat + 400);
+            verify(b, testFen, 0);
+        }
+        b = position("7k/ppp5/6K1/8/8/8/PPP5/7R b - - 1 1");
+        // Only a quiet king evasion is legal. Quiescence must search it.
+        Move escape = legal(b, "h8g8");
+        b.make_move(escape);
+        int reply = f.worker.quiescence(b, -Eval::INF, Eval::INF);
+        b.unmake_move();
+        CHECK(f.worker.quiescence(b, -Eval::INF, Eval::INF) == -reply);
+        TimeMan::TimeControl clock;
+        clock.btime = 60000;
+        f.control.prepare(clock, false);
+        result = f.worker.find_best_move(b, 3);
+        CHECK(result.depth == 0 && result.bestMove == legal(b, "h8g8"));
+        f.control.prepare({}, false);
+        f.control.stop();
+        b = position();
+        result = f.worker.find_best_move(b, 5);
+        CHECK(result.depth == 0 && result.bestMove == legal(b, move_to_string(result.bestMove)));
+        verify(b, STARTFEN, 0);
+    }
+
+    static void verify_search(Board b, const Search::SearchResult &result, int depth)
+    {
+        CHECK(result.depth == depth && lastInfo.depth == depth && lastInfo.nodes > 0);
+        CHECK(lastInfo.score == result.score && lastInfo.elapsedMs > 0);
+        CHECK(lastInfo.pvLength > 0 && lastInfo.pvLength <= depth && lastInfo.pv[0] == result.bestMove);
+        b.make_move(legal(b, move_to_string(result.bestMove)));
+        if (result.ponderMove) CHECK(legal(b, move_to_string(result.ponderMove)) == result.ponderMove);
+        b.unmake_move();
+        for (int i = 0; i < lastInfo.pvLength; ++i)
+        {
+            Move m = lastInfo.pv[i];
+            CHECK(legal(b, move_to_string(m)) == m);
+            b.make_move(m);
+        }
+    }
+
+    static void parallel_search()
+    {
+        SearchFixture f;
+        Search::HelperPool pool(f.table);
+        pool.set_threads(2);
+        CHECK(!pool.empty());
+        for (auto fen : {MIDDLEGAME, STARTFEN})
+        {
+            Board b = position(fen);
+            auto result = f.worker.find_best_move(b, 5, &pool);
+            verify(b, fen, 0);
+            verify_search(b, result, 5);
+            f.worker.new_game();
+            pool.clear_history();
+        }
+        pool.set_threads(1);
+        CHECK(pool.empty());
+    }
+
+    using Clock = std::chrono::steady_clock;
+
+    static void benchmark(const char *name, U64 nodes, Clock::duration elapsed)
+    {
+        double seconds = std::chrono::duration<double>(elapsed).count();
+        U64 nps = seconds > 0 ? static_cast<U64>(nodes / seconds) : 0;
+        std::cout << "info string bench " << name << " nodes " << nodes
+                  << " time " << seconds * 1000 << " ms nps " << nps << std::endl;
+    }
+
+    static void search_benchmark()
+    {
+        constexpr int depth = 10;
+        U64 nodes = 0;
+        Clock::duration elapsed{};
+        for (auto fen : {STARTFEN, KIWIPETE, MIDDLEGAME})
+        {
+            SearchFixture f;
+            Board b = position(fen);
+            auto start = Clock::now();
+            auto result = f.worker.find_best_move(b, depth);
+            elapsed += Clock::now() - start;
+            nodes += lastInfo.nodes;
+            verify(b, fen, 0);
+            verify_search(b, result, depth);
+            CHECK(lastInfo.pvLength >= 2 && lastInfo.pv[1] == result.ponderMove);
+        }
+        benchmark("search (3 positions, depth 10, 1 thread, 4 MB)", nodes, elapsed);
+    }
+
+    static void perft_tests(Suite &suite)
+    {
+        struct Case { const char *name, *fen; int depth; Perft::PerftStats expected; };
+        const Case cases[] = {
+            {"root", STARTFEN, 0, {1}},
+            {"startpos", STARTFEN, 5, {4865609, 82719, 258, 0, 0, 27351}},
+            {"Kiwipete", KIWIPETE, 4, {4085603, 757163, 1929, 128013, 15172, 25523}},
+            {"rook ending", "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 4, {43238, 3348, 123, 0, 0, 1680}},
+            {"promotions", "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+             3, {9467, 1021, 4, 0, 120, 38}},
+            {"checkmate", MATE, 1, {}}
+        };
+        for (const auto &c : cases)
+        {
+            suite.test(std::string("perft ") + c.name + " depth " + std::to_string(c.depth), [&] {
+                Board b = position(c.fen);
+                Perft::PerftStats actual;
+                auto start = Clock::now();
+                Perft::perft_recursive(b, c.depth, actual);
+                auto elapsed = Clock::now() - start;
+                verify(b, c.fen, 0);
+                auto compare = [](const char *field, U64 got, U64 expected) {
+                    if (got != expected) throw std::runtime_error(std::string(field) + " expected " +
+                        std::to_string(expected) + ", got " + std::to_string(got));
+                };
+                compare("nodes", actual.nodes, c.expected.nodes);
+                compare("captures", actual.captures, c.expected.captures);
+                compare("ep", actual.ep, c.expected.ep);
+                compare("castles", actual.castles, c.expected.castles);
+                compare("promotions", actual.promotions, c.expected.promotions);
+                compare("checks", actual.checks, c.expected.checks);
+                if (actual.nodes > 1000000) benchmark(c.name, actual.nodes, elapsed);
+            });
+        }
+        suite.test("perft cancellation restores board", [] {
+            Board b = position();
+            std::atomic<bool> stop{true};
+            auto unexpected = [](const std::string &line) { throw std::runtime_error("unexpected " + line); };
+            CHECK(Perft::perft_divide(b, 5, stop, unexpected) == "info string perft interrupted");
+            verify(b, STARTFEN, 0);
+        });
+    }
+
+    void run(bool ownBook)
+    {
+        Suite suite;
+        suite.test("Zobrist initialization", zobrist_keys);
+        suite.test("attack tables and magic blockers", attack_tables);
+        if (suite.failed)
+        {
+            suite.skip("remaining checks require initialized tables");
+            return suite.summary();
+        }
+        suite.test("bitboards, move encoding and UCI parsing", utilities);
+        suite.test("FEN, null moves and Zobrist keys", board_state);
+        suite.test("castling, en passant, promotion and double check", special_moves);
+        suite.test("legal moves, captures and undo walks", move_generation);
+        suite.test("evaluation and piece-square tables", evaluation);
+        suite.test("static exchange and thresholds", exchanges);
+        suite.test("move ordering and history", ordering);
+        suite.test("transposition table and score conversion", transpositions);
+        suite.test("time allocation, pondering and stop", time_control);
+        suite.test("Polyglot keys and move conversion", polyglot);
+        Board start;
+        Move bookMove = 0;
+        if (start.init_from_fen(STARTFEN) && OpeningBook::probe(start, bookMove))
+            suite.test("opening book probe", [&] {
+                CHECK(ownBook && bookMove == legal(start, move_to_string(bookMove)));
+            });
+        else suite.skip("opening book probe (disabled or no startpos entry)");
+        tablebases(suite);
+        perft_tests(suite);
+
+        // Prevent a book hit from bypassing real search. No book is reloaded.
+        OpeningBook::set_enabled(false);
+        suite.test("mate, stalemate, repetition and 50-move draws", terminal_positions);
+        suite.test("alpha-beta bounds and new game reset", search_bounds);
+        suite.test("tactics, quiescence, forced move and early stop", tactics);
+        suite.test("Lazy SMP and pool reuse", parallel_search);
+        suite.test("iterative deepening, PV and ponder move", search_benchmark);
+        OpeningBook::set_enabled(ownBook);
+        suite.summary();
+    }
+
+    #undef CHECK
+} // namespace Saherator::Tests

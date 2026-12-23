@@ -17,7 +17,8 @@
 // ponderhit
 // stop
 // quit
-// d    --> debug command, prints the board
+// test     --> correctness checks and benchmarks
+// d        --> debug command, prints the board
 
 namespace Saherator::UCI
 {

@@ -17,6 +17,7 @@ file(GLOB SOURCES
 )
 
 add_executable(Saherator ${SOURCES})
+target_sources(Saherator PRIVATE tests/tests.cpp)
 
 # Fathom provides Syzygy tablebase probing.
 # Tablebase data stays external.

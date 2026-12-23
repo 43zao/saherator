@@ -1,5 +1,6 @@
 #pragma once
 #include "board.h"
+#include <atomic>
 
 namespace Saherator::Perft
 {
@@ -26,6 +27,10 @@ namespace Saherator::Perft
     };
 
     void perft_recursive(Board &board, int depth, PerftStats &stats);
+
+    // Emit each completed root move immediately and return the summary or stop message.
+    std::string perft_divide(Board &board, int depth, const std::atomic<bool> &stop,
+                             void (*reportMove)(const std::string &));
 
     // prints stats per root node
     void perft_divide(Board &board, int depth);
