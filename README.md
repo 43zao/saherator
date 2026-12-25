@@ -4,7 +4,7 @@ A bitboard-based chess engine written from scratch in C++.
 
 Built with passion as a learning project that connects my career with my favorite pastime. :]
 
-2300+ Lichess BOT Elo.
+[Estimated strength of ~2900 Elo on the CCRL Blitz scale](#playing-strength) (single-threaded)
 
 [Challenge Šaherator on Lichess!](https://lichess.org/@/saherator)
 
@@ -36,6 +36,22 @@ Built with passion as a learning project that connects my career with my favorit
 - Pondering
 - Weighted Polyglot opening book
 - Syzygy endgame tablebase probing
+
+## Playing strength
+
+Šaherator's estimated single-threaded strength is **~2900 Elo**. It finished 19 Elo behind Stash 25.0, rated 2932 on the [CCRL Blitz list](https://computerchess.org.uk/404/rating_list_all.html) on December 22, 2026, and scored 48.50% against Stockfish set to 2900.
+
+All 1,000 games were played in fastchess at 60+0.6 with one thread and 256 MB of hash per engine. Openings came from `8moves_v3.pgn`. Results are from Šaherator's perspective.
+
+| Opponent | Games | Wins | Draws | Losses | Score | Elo difference |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stash 23.0 | 200 | 75 | 88 | 37 | 59.50% | +66.82 ± 38.47 |
+| Stash 25.0 | 200 | 49 | 91 | 60 | 47.25% | −19.13 ± 34.91 |
+| Stockfish 2800<sup>*</sup> | 200 | 98 | 31 | 71 | 56.75% | +47.19 ± 46.5 |
+| Stockfish 2865<sup>*</sup> | 200 | 85 | 48 | 67 | 54.50% | +31.35 ± 41 |
+| Stockfish 2900<sup>*</sup> | 200 | 73 | 48 | 79 | 48.50% | −10.43 ± 43.5 |
+
+<sup>*</sup> Stockfish's `UCI_Elo` settings approximate playing strength. Both Stash versions played at full strength.
 
 ## Building
 
