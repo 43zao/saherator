@@ -1,6 +1,10 @@
 #pragma once
 #include "board.h"
 
+// Static exchange evaluation (SEE).
+// Estimates the material gain or loss from a move and subsequent
+// recaptures on the same square without modifying the board.
+
 namespace Saherator::SEE
 {
     // The initial move must be legal. Scores are in centipawns for the mover.

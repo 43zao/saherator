@@ -4,6 +4,9 @@
 #include <atomic>
 #include <memory>
 
+// Caches search scores, bounds and best moves by Zobrist key.
+// Uses search depth and entry age to decide which of two entries to replace.
+
 namespace Saherator::TT
 {
     // Default transposition table size in MB.
@@ -23,8 +26,11 @@ namespace Saherator::TT
         U64 key = 0;            // Zobrist key of the position
         Move bestMove = 0;
         S16 score = 0;          // Score relative to this node
-        U8 flag = TT_EXACT;     // holds a TTFlag
-        S8 depth = -1;          // search depth, 0 = quiescence, 100 = tablebase
+        U8 flag : 2;            // holds a TTFlag
+        U8 generation : 6;      // modulo 64
+        S8 depth = -1;          // search depth, 0 = quiescence, 101 = tablebase
+
+        TTEntry() : flag(TT_EXACT), generation(0) {}
     };
 
     static_assert(sizeof(TTEntry) == 16, "Unexpected TTEntry size");
@@ -48,6 +54,13 @@ namespace Saherator::TT
     class Table
     {
         std::vector<TTEntry> entries;
+        U8 generation = 0;
+
+        int priority(const TTEntry &entry) const
+        {
+            const int age = (generation + 64 - entry.generation) % 64;
+            return entry.depth - 4 * age;
+        }
 
         // Protect both entries during replacement. Contention costs a miss
         // or a skipped store, never a wait. Single-thread searches bypass this.
@@ -76,20 +89,23 @@ namespace Saherator::TT
         }
 
     public:
+        // Advance once on the main worker before any helpers start.
+        void new_search() { generation = (generation + 1) % 64; }
         void resize(int hashSizeMB);
         void clear();
         void set_shared(bool shared);
 
         // Copy the hit so callers never hold a pointer into a replaceable bucket.
-        bool probe(U64 key, TTEntry &hit) const
+        bool probe(U64 key, TTEntry &hit)
         {
             const auto index = bucket(key);
             Access access(stripes.get(), index);
             if (!access.acquired) return false;
-            const TTEntry *b = &entries[index];
-            if (b[0].key == key) hit = b[0];
-            else if (b[1].key == key) hit = b[1];
-            else return false;
+            TTEntry *b = &entries[index];
+            TTEntry *entry = b[0].key == key ? b : b + 1;
+            if (entry->depth < 0 || entry->key != key) return false;
+            if (entry->generation != generation) entry->generation = generation;
+            hit = *entry;
             return true;
         }
 
@@ -102,11 +118,12 @@ namespace Saherator::TT
             TTEntry *b = &entries[index];
 
             TTEntry *same = nullptr;
-            if (b[0].key == key) same = &b[0];
-            else if (b[1].key == key) same = &b[1];
+            if (b[0].depth >= 0 && b[0].key == key) same = &b[0];
+            else if (b[1].depth >= 0 && b[1].key == key) same = &b[1];
 
             if (same)
             {
+                same->generation = generation;
                 // Do not let a shallow result overwrite a deeper one.
                 if (depth < same->depth) return;
 
@@ -118,22 +135,16 @@ namespace Saherator::TT
                 return;
             }
 
-            TTEntry fresh;
-            fresh.key = key;
-            fresh.depth = depth;
-            fresh.score = score;
-            fresh.flag = flag;
-            fresh.bestMove = best;
-
-            if (depth >= b[0].depth)
-            {
-                b[1] = b[0];
-                b[0] = fresh;
-            }
-            else
-            {
-                b[1] = fresh;
-            }
+            // Fill empty slots first, then evict the less valuable entry.
+            const bool replaceFirst = b[0].depth < 0 ||
+                                      (b[1].depth >= 0 && priority(b[0]) < priority(b[1]));
+            TTEntry &slot = b[replaceFirst ? 0 : 1];
+            slot.key = key;
+            slot.depth = depth;
+            slot.score = score;
+            slot.flag = flag;
+            slot.generation = generation;
+            slot.bestMove = best;
         }
     };
 } // namespace Saherator::TT

@@ -3,6 +3,9 @@
 #include "timeman.h"
 #include <atomic>
 
+// Defines the search data each worker keeps between nodes and the
+// controls for timing, pondering and stopping a search.
+
 namespace Saherator::Search
 {
     // One instance per worker. Only history survives between searches.

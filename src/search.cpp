@@ -17,7 +17,6 @@ namespace Saherator::Search
     constexpr int TB_TT_DEPTH = 101;
     constexpr int NO_EVAL = std::numeric_limits<int>::max();
     constexpr int MAX_SEARCH_PLY = 200;
-    constexpr int MAX_MOVES = MoveGen::MoveList::MAX_MOVES;
 
     // Pruning / reduction constants
     constexpr int RFP_MARGIN = 100;
@@ -25,6 +24,9 @@ namespace Saherator::Search
     constexpr int FUTILITY_PER_DEPTH = 90;
     constexpr int SEE_PRUNE_MAX_DEPTH = 3;
     constexpr int SEE_MARGIN_PER_DEPTH = 100;
+    constexpr int HISTORY_PRUNE_MARGIN = 4096;
+    constexpr int SINGULAR_MIN_DEPTH = 8;
+    constexpr int SINGULAR_MARGIN_PER_DEPTH = 2;
     constexpr int QS_DELTA_MARGIN = 200;
 
     //--------------------------------------------------
@@ -245,21 +247,19 @@ namespace Saherator::Search
             Attacks::generate_captures(board, moves, true);
         }
 
-        int scores[MAX_MOVES];
-        Ordering::score_moves<true>(board, moves, scores, state.history, ttMove);
+        Ordering::MovePicker<true> picker(board, moves, state.history, ttMove);
 
         Move bestMove = 0;
 
         for (int i = 0; i < moves.count; i++)
         {
-            Ordering::pick_move(moves, scores, i);
-            const Move move = moves.moves[i];
+            const Move move = picker.next();
 
             bool pruneUnlessCheck = false;
             if (!inCheck && move != ttMove && !(move_flags(move) & MF_PROMO))
             {
                 const int gain = Eval::mgValue[Ordering::piece_type(move_captured(move))];
-                pruneUnlessCheck = Ordering::losing_capture(scores[i]) ||
+                pruneUnlessCheck = Ordering::losing_capture(picker.score()) ||
                                     standPat + gain + QS_DELTA_MARGIN <= alpha;
             }
 
@@ -302,6 +302,26 @@ namespace Saherator::Search
     //--------------------------------------------------
     // MAIN SEARCH NODE
     //--------------------------------------------------
+
+    // The legal hash move is already first. Search every alternative at a
+    // reduced depth without probing, pruning or storing the restricted node.
+    bool SearchWorker::is_singular(Board &board, const MoveGen::MoveList &moves,
+                                   int depth, int threshold)
+    {
+        MoveGen::MoveList alternatives;
+        alternatives.count = moves.count - 1;
+        std::copy_n(moves.moves + 1, alternatives.count, alternatives.moves);
+        Ordering::MovePicker<> picker(board, alternatives, state.history, 0,
+                                      state.history.context(board));
+        while (const Move move = picker.next())
+        {
+            board.make_move(move);
+            const int score = -search_node(board, depth - 1, -threshold, 1 - threshold, true);
+            board.unmake_move();
+            if (control.stopped() || score >= threshold) return false;
+        }
+        return true;
+    }
 
     int SearchWorker::search_node(Board &board, int depth, int alpha, int beta, bool canNull)
     {
@@ -419,8 +439,8 @@ namespace Saherator::Search
         const Move killer1 = state.history.killers[ply][0];
         const Move killer2 = state.history.killers[ply][1];
 
-        int scores[MAX_MOVES];
-        Ordering::score_moves(board, moves, scores, state.history, ttMove);
+        const auto rows = state.history.context(board);
+        Ordering::MovePicker<> picker(board, moves, state.history, ttMove, rows);
 
         const Color us = board.stm;
         const int originalAlpha = alpha;
@@ -434,8 +454,7 @@ namespace Saherator::Search
 
         for (int i = 0; i < moves.count; i++)
         {
-            Ordering::pick_move(moves, scores, i);
-            const Move move = moves.moves[i];
+            const Move move = picker.next();
 
             const bool isCapture = move_captured(move) != EMPTY;
             const bool isPromo = (move_flags(move) & MF_PROMO) != 0;
@@ -443,6 +462,24 @@ namespace Saherator::Search
 
             if (!tactical) ++quietSeen;
 
+            // Only a sufficiently deep exact score or lower bound can
+            // establish a target for the alternatives. Never extend TB/mates.
+            int extension = 0;
+            if (i == 0 && move == ttMove && depth >= SINGULAR_MIN_DEPTH &&
+                searchPly < 2 * state.rootDepth && hit.depth >= depth - 3 && hit.depth != TB_TT_DEPTH &&
+                (hit.flag == TT::TT_BETA || hit.flag == TT::TT_EXACT))
+            {
+                const int ttScore = TT::score_from_tt(hit.score, ply);
+                const int margin = SINGULAR_MARGIN_PER_DEPTH * depth;
+                if (std::abs(ttScore) < Eval::TB_BOUND - margin &&
+                    is_singular(board, moves, depth / 2, ttScore - margin))
+                    extension = 1;
+                if (control.stopped()) return 0;
+            }
+
+            // Ordinary quiet scores already include the continuation terms.
+            const bool killer = move == killer1 || move == killer2;
+            const int historyScore = killer ? state.history.score(us, move, rows) : picker.score();
             board.make_move(move);
 
             const bool givesCheck = Attacks::is_in_check(board);
@@ -451,13 +488,13 @@ namespace Saherator::Search
             if (isCapture && !isPromo && depth <= SEE_PRUNE_MAX_DEPTH &&
                 i > 0 && move != ttMove && !pvNode && !inCheck && !givesCheck &&
                 bestScore > -Eval::TB_BOUND && std::abs(alpha) < Eval::TB_BOUND &&
-                Ordering::below_see(move, scores[i], -SEE_MARGIN_PER_DEPTH * depth))
+                Ordering::below_see(move, picker.score(), -SEE_MARGIN_PER_DEPTH * depth))
             {
                 board.unmake_move();
                 continue;
             }
 
-            // late move pruning and futility pruning (quiet, non-checking
+            // late move, history and futility pruning (quiet, non-checking
             // moves in non-PV nodes, never before the first move is searched)
             if (!tactical && !givesCheck && i > 0 && !pvNode && !inCheck && bestScore > -Eval::TB_BOUND)
             {
@@ -470,10 +507,10 @@ namespace Saherator::Search
                     if (quietSeen > lmpLimit) prune = true;
                 }
 
-                if (!prune && depth <= 3 && std::abs(alpha) < Eval::TB_BOUND &&
-                    staticEval + FUTILITY_BASE + FUTILITY_PER_DEPTH * depth <= alpha)
+                if (!prune && depth <= 3 && std::abs(alpha) < Eval::TB_BOUND)
                 {
-                    prune = true;
+                    prune = staticEval + FUTILITY_BASE + FUTILITY_PER_DEPTH * depth <= alpha ||
+                            (!killer && historyScore < -HISTORY_PRUNE_MARGIN * depth);
                 }
 
                 if (prune)
@@ -482,10 +519,6 @@ namespace Saherator::Search
                     continue;
                 }
             }
-
-            // check extension, bounded by the distance from the root
-            int extension = 0;
-            if (givesCheck && searchPly < 2 * state.rootDepth) extension = 1;
 
             const int newDepth = depth - 1 + extension;
 
@@ -505,9 +538,9 @@ namespace Saherator::Search
 
                     if (pvNode) --reduction;
                     if (!improving) ++reduction;
-                    if (move == killer1 || move == killer2) --reduction;
+                    if (killer) --reduction;
 
-                    reduction -= state.history.score(us, move) / 8192;
+                    reduction -= std::clamp(historyScore / 8192, -2, 2);
 
                     reduction = std::max(0, std::min(reduction, newDepth - 1));
                 }
@@ -541,7 +574,7 @@ namespace Saherator::Search
             {
                 if (!tactical)
                 {
-                    state.history.record_cutoff(us, ply, move, depth, quietsSearched, quietCount);
+                    state.history.record_cutoff(us, ply, move, depth, quietsSearched, quietCount, rows);
                 }
 
                 break;
@@ -594,13 +627,12 @@ namespace Saherator::Search
             if (table.probe(board.zobrist, hit)) ttMove = hit.bestMove;
         }
 
-        int scores[MAX_MOVES];
-        Ordering::score_moves(board, moves, scores, state.history, ttMove);
+        const auto rows = state.history.context(board);
+        Ordering::MovePicker<> picker(board, moves, state.history, ttMove, rows);
 
         for (int i = 0; i < moves.count; i++)
         {
-            Ordering::pick_move(moves, scores, i);
-            const Move move = moves.moves[i];
+            const Move move = picker.next();
 
             board.make_move(move);
 
@@ -716,6 +748,7 @@ namespace Saherator::Search
         }
 
         if (pool && (pool->empty() || control.stopped())) pool = nullptr;
+        table.new_search();
         if (pool) pool->start(board, rootMoves, maxDepth);
         best = search_iterations(board, rootMoves, maxDepth, pool);
         if (pool) pool->finish();

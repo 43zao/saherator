@@ -7,6 +7,7 @@ namespace Saherator::Ordering
     {
         std::memset(killers, 0, sizeof(killers));
         std::memset(quiet, 0, sizeof(quiet));
+        std::fill(continuation.begin(), continuation.end(), 0);
     }
 
     void History::begin_search()

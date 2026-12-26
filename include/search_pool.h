@@ -7,6 +7,10 @@
 #include <thread>
 #include <vector>
 
+// Manages the helper threads used by Lazy SMP.
+// Each helper searches its own copy of the root position and shares
+// the transposition table with the other workers.
+
 namespace Saherator::Search
 {
     constexpr int MAX_THREADS = 64;

@@ -511,7 +511,7 @@ namespace Saherator::UCI
 
             if (command == "uci")
             {
-                uci_print("id name saherator");
+                uci_print("id name Saherator " SAHERATOR_VERSION);
                 uci_print("id author 43zao");
                 uci_print("option name Ponder type check default true");
                 uci_print("option name Hash type spin default " + std::to_string(TT::DEFAULT_HASH_SIZE) +

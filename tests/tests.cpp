@@ -347,14 +347,17 @@ namespace Saherator::Tests
         CHECK(h.score(WHITE, a) > 0 && h.score(WHITE, n) < 0 && !h.score(BLACK, a));
         MoveGen::MoveList moves;
         Attacks::generate_legal_fast(b, moves);
-        int scores[MoveGen::MoveList::MAX_MOVES];
-        Ordering::score_moves(b, moves, scores, h, n);
+        Ordering::MovePicker<> picker(b, moves, h, n);
+        int previous = Eval::INF;
         for (int i = 0; i < moves.count; ++i)
         {
-            Ordering::pick_move(moves, scores, i);
-            CHECK(!i || scores[i] <= scores[i - 1]);
-            CHECK(scores[i] == Ordering::score_move<false>(b, moves.moves[i], n, h));
+            const Move move = picker.next();
+            CHECK(move == moves.moves[i]);
+            CHECK(!i || picker.score() <= previous);
+            if (i >= 3) CHECK(picker.score() == h.score(WHITE, move));
+            previous = picker.score();
         }
+        CHECK(!picker.next());
         CHECK(moves.moves[0] == n && moves.moves[1] == d && moves.moves[2] == a);
         int before = h.score(WHITE, a);
         h.begin_search();
@@ -363,8 +366,8 @@ namespace Saherator::Tests
         CHECK(!h.score(WHITE, a));
         b = position("7k/8/2p5/3p4/4Q3/8/8/K7 w - - 0 1");
         Move losing = legal(b, "e4d5");
-        CHECK(Ordering::losing_capture(Ordering::score_move<true>(b, losing, 0, h)));
-        int score = Ordering::score_move<false>(b, losing, 0, h);
+        CHECK(Ordering::losing_capture(Ordering::tactical_score<true>(b, losing)));
+        int score = Ordering::tactical_score<false>(b, losing);
         CHECK(Ordering::below_see(losing, score, 0) && !Ordering::below_see(losing, score, -800));
     }
 

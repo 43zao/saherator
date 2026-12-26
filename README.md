@@ -16,14 +16,14 @@ Built with passion as a learning project that connects my career with my favorit
 - Flawless perft
 - UCI support (including mate scores and PV output)
 - Alpha-beta pruning negamax search with principal variation search
-- Move ordering (TT move, SEE with MVV-LVA, killers, history with malus and aging)
-- Late move reductions (log-based table) and late move pruning
+- Staged move ordering (TT move, SEE with MVV-LVA, killers, quiet and continuation history)
+- Late move reductions (log-based table), late move pruning and history pruning
 - Reverse futility, futility and null move pruning
 - Internal iterative reduction and mate distance pruning
-- Check extensions, bounded by distance from the root
+- Singular extensions, bounded by distance from the root
 - Static exchange evaluation (SEE) for capture ordering and pruning in main search and quiescence
 - Quiescence search with promotions, check evasions, stalemate detection and delta pruning
-- Dynamically allocated transposition table with 2-way buckets
+- Dynamically allocated transposition table with 2-way buckets and generation aging
 - Aspiration windows
 - Tapered evaluation with Texel-tuned piece-square tables and positional weights refined after depth-10 self-play
   - Material and piece-square tables for the middlegame and endgame
@@ -63,6 +63,8 @@ cmake --build build --config Release
 ```
 
 Local GCC and Clang Release builds use `-march=native` and link-time optimization by default. To build for another CPU, add `-DSAHERATOR_NATIVE_OPTIMIZATION=OFF` to the first command. This is also how the release workflow builds the downloadable binaries.
+
+For example, tag `v1.2.3` produces `Saherator-v1.2.3-linux-x64` and `Saherator-v1.2.3-windows-x64.exe`. Both report `id name Saherator v1.2.3` over UCI. Local builds keep the executable name `Saherator` and use the Git description at CMake configure time, falling back to `dev` without Git metadata. Set `-DSAHERATOR_VERSION=v1.2.3` to supply a version explicitly.
 
 The default build embeds `opening-book/komodo.bin`. You only need the file at build time. Syzygy tablebases stay external.
 
@@ -114,7 +116,6 @@ Use `go perft 5` for a move-by-move divide of the current position. The engine s
 
 ## Roadmap
 
-- Transposition table entry aging
 - Tuning of pruning and reduction margins (SPRT)
 - Recapture, passed pawn extensions
 - Aspiration window tuning

@@ -19,6 +19,30 @@ file(GLOB SOURCES
 add_executable(Saherator ${SOURCES})
 target_sources(Saherator PRIVATE tests/tests.cpp)
 
+# Releases pass their tag explicitly. Local builds use the checkout at configure time.
+set(SAHERATOR_VERSION "" CACHE STRING "Version shown in the UCI engine name (default: Git description)")
+if(NOT SAHERATOR_VERSION)
+    find_package(Git QUIET)
+    if(GIT_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.git")
+        execute_process(
+            COMMAND "${GIT_EXECUTABLE}" describe --tags --match "v[0-9]*" --always --dirty
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+            OUTPUT_VARIABLE SAHERATOR_VERSION
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+        )
+    endif()
+    if(NOT SAHERATOR_VERSION)
+        set(SAHERATOR_VERSION "dev")
+    elseif(NOT SAHERATOR_VERSION MATCHES "^v[0-9]")
+        set(SAHERATOR_VERSION "dev-${SAHERATOR_VERSION}")
+    endif()
+endif()
+if(NOT SAHERATOR_VERSION MATCHES "^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+    message(FATAL_ERROR "Invalid Saherator version: ${SAHERATOR_VERSION}")
+endif()
+set_property(SOURCE src/uci.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    "SAHERATOR_VERSION=\"${SAHERATOR_VERSION}\"")
+
 # Fathom provides Syzygy tablebase probing.
 # Tablebase data stays external.
 target_sources(Saherator PRIVATE third_party/fathom/tbprobe.c)

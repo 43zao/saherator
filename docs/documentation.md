@@ -14,7 +14,7 @@ Shared types and board operations live in `Saherator`. Each module uses a single
 | `Saherator::Eval` | Position evaluation |
 | `Saherator::SEE` | Material exchanges on a single square |
 | `Saherator::TT` | Hash storage, replacement and score conversion |
-| `Saherator::Ordering` | Move scoring, selection, killer moves and quiet history |
+| `Saherator::Ordering` | Move scoring, selection, killer moves, quiet history and continuation history |
 | `Saherator::Search` | Search algorithms, worker state and search control |
 | `Saherator::TimeMan` | Time allocation, deadlines, iteration timing and ponder timing |
 | `Saherator::OpeningBook` | Polyglot books |
@@ -466,7 +466,7 @@ At the root, Fathom can probe even in check. A successful probe supplies a legal
 
 Inside regular search and quiescence, WDL probes additionally require a zero halfmove clock and a side to move that is out of check. Wins and losses receive decisive scores adjusted by ply. Cursed wins and blessed losses count as draws.
 
-Search stores successful WDL probes as exact entries at depth 100. A matching entry can avoid another probe when [transposition table](#transposition-table) cutoffs are allowed.
+Search stores successful WDL probes as exact entries at depth 101. A matching entry can avoid another probe when [transposition table](#transposition-table) cutoffs are allowed.
 
 Fathom is included under its MIT license in `third_party/fathom`. The Syzygy files themselves remain a separate user-managed download.
 
@@ -688,7 +688,7 @@ int negamax(Board &board, int depth, int alpha, int beta);
 - internal iterative reduction
 - SEE pruning for shallow losing captures
 - late move pruning and futility pruning
-- check extensions
+- singular extensions
 - late move reductions (LMR)
 - repetition + 50-move rule detection
 
@@ -742,12 +742,13 @@ The table is allocated at startup and its size can be configured through the `Ha
 
 Supported sizes range from **4 MB to 512 MB**, with a default of **16 MB**.
 
-Each 16-byte entry contains five fields.
+Each 16-byte entry contains six fields.
 
 - position key
 - best move
 - score (16-bit)
-- node flag (exact / upper bound / lower bound)
+- node flag (2 bits for exact / upper bound / lower bound)
+- generation (6 bits, shared byte with the flag)
 - search depth (8-bit)
 
 Entries are grouped into **buckets of two adjacent slots** inside the same array.
@@ -756,10 +757,9 @@ The total number of entries depends on the allocated memory and the size of `TTE
 
 #### Replacement Strategy
 
-- slot 0 is depth-preferred
-- slot 1 is always-replace
-- when a new position displaces slot 0, the old entry is demoted to slot 1
-- a shallower result never overwrites a deeper result for the same position
+The main worker advances the generation once per iterative search before launching helpers. Probes and stores refresh matching entries. A shallower result for the same position preserves the deeper result.
+
+For a new key, the table fills an empty slot first. When both slots are occupied it evicts the entry with the lower `depth - 4 * age` score, choosing slot 1 on a tie. Age counts generations since the last access modulo 64.
 
 The table is resized through `TT::Table::resize()`. Resizing allocates a new table and replaces the previous allocation. Existing entries are discarded when the table is resized.
 
@@ -777,9 +777,9 @@ Mate and tablebase scores are stored relative to the node and converted back whe
 
 ### Move Ordering
 
-`Ordering::score_moves()` uses full SEE for regular search. The `score_moves<true>()` specialization uses the zero-threshold test for quiescence. Both keep scores alongside the existing move list. `Ordering::pick_move()` swaps each move and its score together. `below_see()` and `losing_capture()` let search test the stored result without knowing the ordering score bands.
+`Ordering::MovePicker` selects from a generated legal list. It first checks whether the hash move is present. If that move cuts off, the picker skips all remaining scoring. Otherwise it partitions captures and promotions by score, keeping quiet moves between the two tactical groups. Quiet history scoring waits until the good tactical moves and killers have been tried.
 
-Moves are scored once per node and selected one at a time (selection step), which is cheaper than sorting because most nodes cut off within the first few moves.
+Regular search uses full SEE. Quiescence uses a zero-threshold exchange test and skips the killer stage. Both reuse tactical scores for pruning.
 
 The engine tries moves in descending priority.
 
@@ -797,12 +797,12 @@ Killer moves are stored per ply.
 
 ### History Heuristic
 
-Each worker owns an `Ordering::History`. The quiet table is indexed by side, origin and destination. `record_cutoff()` updates the killers and quiet history together. The hot path is inline in `ordering.h`, while `ordering.cpp` handles clearing and aging.
+Each worker owns an `Ordering::History`. The quiet table is indexed by side, origin and destination. A separate 768 × 768 table of signed 16-bit values (1.125 MiB per worker) pairs earlier and current moves by colored piece and destination. The quiet score adds continuation scores from one and two plies back, plus half the score from four plies back. Lookups stop at null moves. `record_cutoff()` updates the killers and both history tables together. The hot path is inline in `ordering.h`, while `ordering.cpp` handles clearing and aging.
 
 - Quiet moves that cause a beta cutoff receive a bonus (depth², capped).
 - On a quiet cutoff, up to 64 earlier quiet moves receive the same amount as a malus.
 - Updates use gravity normalization so values stay bounded.
-- Between searches the table is halved (aged) rather than cleared.
+- Between searches the quiet table is halved. Continuation scores persist until the next game.
 
 ### Killer Moves
 
@@ -834,11 +834,12 @@ At depths 1 through 3, a non-PV node can skip a capture when its SEE gain is str
 
 The root, first move, hash move, promotions, check evasions and moves that give check are exempt. Alpha must lie outside the mate and tablebase score ranges, and a previous move must have scored above the tablebase loss range. Quiescence uses its own zero threshold.
 
-### Late Move Pruning and Futility Pruning
+### Late Move Pruning, History Pruning and Futility Pruning
 
-Both apply only to quiet, non-checking moves after the first move, at non-PV nodes outside check. Both require a best score above the tablebase loss range. Futility pruning also requires alpha outside the decisive score ranges.
+All three apply only to quiet, non-checking moves after the first move, at non-PV nodes outside check. They require a best score above the tablebase loss range. History and futility pruning also require alpha outside the decisive score ranges.
 
 - **Late move pruning** at depth 6 or less skips quiet moves beyond `3 + depth²` (half that when not improving).
+- **History pruning** at depth 3 or less skips non-killer quiet moves with a combined history score below `-4096 * depth`.
 - **Futility pruning** at depth 3 or less skips quiet moves when `eval + 120 + 90 * depth <= alpha`.
 
 ### Late Move Reductions (LMR)
@@ -856,9 +857,11 @@ The base reduction comes from a logarithmic table of depth and move number. It i
 
 If a reduced search beats alpha, the engine repeats the null-window search at full depth. Independently, PVS uses a full-window re-search when the full-depth score falls strictly between alpha and beta. This can happen even without a reduction.
 
-### Check Extensions
+### Singular Extensions
 
-Below the root, a checking move receives one extra ply while the parent node is fewer than twice the current iteration depth away from the root. The root move loop always starts its children at `depth - 1`.
+Below the root, at depth 8 or higher, the first legal hash move can earn one extra ply. Its TT entry must supply an exact score or lower bound from at least `depth - 3`. The test excludes tablebase entries and scores near the decisive range. Extensions stop once the parent reaches twice the current iteration depth from the root.
+
+Search tests the alternatives at half depth with a null window around `ttScore - 2 * depth`. Any alternative reaching that threshold rules out the extension. The restricted position bypasses TT cutoffs and stores, while its children use normal search. Giving check alone earns no extension.
 
 ### Aspiration Windows
 
@@ -918,10 +921,9 @@ Search generates the legal root list once and shares it with time management for
 
 ### Search Roadmap
 
-- transposition table entry aging and prefetching
+- transposition table prefetching
 - staged move generation
 - tuning of pruning and reduction margins
-- singular extensions
 - razoring
 - neural evaluation integration
 
