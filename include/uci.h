@@ -1,11 +1,16 @@
 #pragma once
-#include <string>
 #include "board.h"
+#include "search.h"
+#include "search_pool.h"
+#include "tt.h"
+#include <iosfwd>
+#include <mutex>
+#include <string>
+#include <thread>
 
 // Implements the Universal Chess Interface protocol.
-// The loop handles all internal engine logic, integrating it with UCI commands.
-// Allows the engine to connect to GUIs or CLIs.
-// Multithreaded and thread-safe.
+// The engine handles commands on the main thread and runs searches
+// on a separate thread with an optional pool of helpers.
 
 // CURRENTLY SUPPORTED COMMANDS:
 // uci
@@ -22,11 +27,40 @@
 
 namespace Saherator::UCI
 {
-    // main UCI loop, waits for commands
-    void loop();
+    class Engine
+    {
+    public:
+        Engine();
+        ~Engine();
+        void loop();
 
-    // helpers to cross convert UCI moves with internal engine move representation
+    private:
+        Board position;
+        TT::Table table;
+        Search::SearchControl control;
+        Search::HelperPool pool;
+        Search::SearchWorker worker;
+        std::thread searchThread;
+        std::mutex coutMutex;
+
+        bool ponderEnabled = true;
+        bool ownBook = true;
+        std::string bookFile;
+        std::string syzygyPath;
+
+        void uci_print(const std::string &s);
+        void print_search_info(const Search::SearchInfo &info);
+        void search_worker(Board board, int depth);
+        void perft_worker(Board board, int depth);
+        void stop_search_thread();
+        void handle_setoption(std::istringstream &iss);
+        void handle_position(std::istringstream &iss);
+        void handle_go(std::istringstream &iss);
+    };
+
+    // conversion between UCI notation and internal move representation
 
     using Saherator::move_to_string;
-    U32 parse_move(Board &board, const std::string &str);
+    Move parse_move(const Board &board, const std::string &str);
+
 } // namespace Saherator::UCI

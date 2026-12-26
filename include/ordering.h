@@ -3,6 +3,7 @@
 #include "see.h"
 #include <algorithm>
 #include <cstdlib>
+#include <utility>
 #include <vector>
 
 // Selects moves in stages so an early cutoff can skip scoring the rest.
@@ -10,8 +11,26 @@
 
 namespace Saherator::Ordering
 {
-    // A continuation is indexed by the previous and current piece/destination.
-    // Odd and even offsets use different piece colors for the preceding move.
+    // move ordering scores
+
+    constexpr int HASH_MOVE_SCORE = 2000000;
+    constexpr int PROMOTION_SCORE = 1500000;
+    constexpr int GOOD_CAPTURE_SCORE = 900000;
+    constexpr int FIRST_KILLER_SCORE = 800000;
+    constexpr int SECOND_KILLER_SCORE = 799000;
+    constexpr int LOSING_CAPTURE_SCORE = -50000;
+    constexpr int UNDERPROMOTION_SCORE = -100000;
+
+    // capture and history weights
+
+    constexpr int SEE_WEIGHT = 50;
+    constexpr int VICTIM_WEIGHT = 10;
+    constexpr int HISTORY_LIMIT = 16384;
+    constexpr int HISTORY_MAX_BONUS = 1600;
+
+    // continuation history indexed by previous and current piece/destination
+    // odd and even offsets reference moves by opposite colors
+
     constexpr int PIECE_SQUARES = 12 * 64;
     inline int piece_square(Move move) { return move_piece(move) * 64 + move_to(move); }
 
@@ -32,13 +51,14 @@ namespace Saherator::Ordering
     {
         Move killers[Board::MAX_PLY][2]{};
         int quiet[2][64][64]{};
-        // Heap storage keeps the per-worker table off the search thread's stack.
+
+        // heap storage keeps the per-worker table off the search thread's stack
         std::vector<S16> continuation = std::vector<S16>(PIECE_SQUARES * PIECE_SQUARES);
 
         Continuations context(const Board &board)
         {
             Continuations rows;
-            const auto &stack = board.undo_stack;
+            const auto &stack = board.undoStack;
             const int ply = board.ply;
             if (ply < 1 || !stack[ply - 1].move) return rows;
             rows.one = row(stack[ply - 1].move);
@@ -63,6 +83,12 @@ namespace Saherator::Ordering
         S16 *row(Move move) { return continuation.data() + piece_square(move) * PIECE_SQUARES; }
     };
 
+    template<typename T>
+    inline void update_history(T &entry, int bonus)
+    {
+        entry += bonus - entry * std::abs(bonus) / HISTORY_LIMIT;
+    }
+
     inline void History::record_cutoff(Color side, int ply, Move move, int depth,
                                        const Move *tried, int count, Continuations rows)
     {
@@ -72,39 +98,35 @@ namespace Saherator::Ordering
             killers[ply][0] = move;
         }
 
-        auto update = [&](Move m, int bonus) {
-            auto adjust = [bonus](auto &entry) {
-                entry += bonus - entry * std::abs(bonus) / 16384;
-            };
-            adjust(quiet[side][move_from(m)][move_to(m)]);
+        auto update = [&](Move m, int bonus)
+        {
+            update_history(quiet[side][move_from(m)][move_to(m)], bonus);
             const int i = piece_square(m);
-            if (rows.one) adjust(rows.one[i]);
-            if (rows.two) adjust(rows.two[i]);
-            if (rows.four) adjust(rows.four[i]);
+            if (rows.one) update_history(rows.one[i], bonus);
+            if (rows.two) update_history(rows.two[i], bonus);
+            if (rows.four) update_history(rows.four[i], bonus);
         };
-        const int bonus = std::min(depth * depth, 1600);
+        const int bonus = std::min(depth * depth, HISTORY_MAX_BONUS);
         update(move, bonus);
         for (int i = 0; i < count; ++i) update(tried[i], -bonus);
     }
 
-    // Losing captures are kept in a separate stage from quiet moves.
-    constexpr int LOSING_CAPTURE = -50000;
-
     inline int capture_score(Move move, int gain)
     {
-        // Each centipawn outweighs the entire MVV-LVA tie-break range.
-        const int tieBreak = (move_captured(move) % 6) * 10 - (move_piece(move) % 6);
-        return (gain >= 0 ? 900000 : LOSING_CAPTURE) + gain * 50 + tieBreak;
+        // each centipawn outweighs the entire MVV-LVA tie-break range
+        const int tieBreak = (move_captured(move) % 6) * VICTIM_WEIGHT - (move_piece(move) % 6);
+        const int base = gain >= 0 ? GOOD_CAPTURE_SCORE : LOSING_CAPTURE_SCORE;
+        return base + gain * SEE_WEIGHT + tieBreak;
     }
 
-    // Compare in ordering units so the identical MVV-LVA tie-break cancels.
-    // Only for ordinary non-hash captures scored by the full search.
+    // compare in ordering units so the identical MVV-LVA tie-break cancels;
+    // only for ordinary non-hash captures scored by the full search
     inline bool below_see(Move move, int score, int threshold)
     {
         return score < capture_score(move, threshold);
     }
 
-    // In quiescence, ordinary captures only encode the sign of the exchange.
+    // in quiescence, ordinary captures only encode the sign of the exchange
     inline bool losing_capture(int score) { return score < 0; }
 
     inline int piece_type(int piece)
@@ -120,24 +142,24 @@ namespace Saherator::Ordering
 
         if (flags & MF_PROMO)
         {
-            // For promotions move_piece() is the promoted piece.
+            // for promotions, move_piece() is the promoted piece
             const int promoType = piece_type(move_piece(move));
-            if (promoType == 4)     // queen
+            if (promoType == W_Q)
             {
-                return 1500000 + (captured != EMPTY ? piece_type(captured) : 0);
+                return PROMOTION_SCORE + (captured != EMPTY ? piece_type(captured) : 0);
             }
 
-            return -100000 + promoType;     // underpromotions go last
+            return UNDERPROMOTION_SCORE + promoType;     // underpromotions go last
         }
 
-        // Quiescence needs only the sign of the exchange.
+        // quiescence needs only the sign of the exchange
         const int gain = Quiescent ? (SEE::see_ge(board, move, 0) ? 0 : -1)
                                    : SEE::see(board, move);
         return capture_score(move, gain);
     }
 
-    // Each stage consumes a prefix of the remaining legal moves. A hash
-    // cutoff needs no scoring, and a good capture cutoff needs no quiet scores.
+    // each stage consumes a prefix of the remaining legal moves;
+    // a hash cutoff needs no scoring, a good capture cutoff needs no quiet scores
     template<bool Quiescent = false>
     class MovePicker
     {
@@ -168,8 +190,8 @@ namespace Saherator::Ordering
 
         void partition_captures()
         {
-            // Good tactical moves go left, quiets stay in the middle,
-            // losing captures and underpromotions go right.
+            // good tactical moves go left, quiets stay in the middle;
+            // losing captures and underpromotions go right
             end = index;
             int i = index;
             while (i < quietEnd)
@@ -196,10 +218,10 @@ namespace Saherator::Ordering
         }
 
     public:
-        MovePicker(const Board &board, MoveGen::MoveList &list, const History &history,
-                   Move hash, Continuations rows = {})
-            : board(board), list(list), history(history), rows(rows), hash(hash),
-              quietEnd(list.count) {}
+        MovePicker(const Board &position, MoveGen::MoveList &moves, const History &moveHistory,
+                   Move hashMove, Continuations context = {})
+            : board(position), list(moves), history(moveHistory), rows(context), hash(hashMove),
+              quietEnd(moves.count) {}
 
         int score() const { return scores[index - 1]; }
 
@@ -221,7 +243,7 @@ namespace Saherator::Ordering
                 {
                 case Stage::Hash:
                     stage = Stage::Captures;
-                    if (take(hash, 2000000)) return hash;
+                    if (take(hash, HASH_MOVE_SCORE)) return hash;
                     break;
                 case Stage::Captures:
                     partition_captures();
@@ -229,11 +251,11 @@ namespace Saherator::Ordering
                     break;
                 case Stage::Killer1:
                     stage = Stage::Killer2;
-                    if (take(history.killers[board.ply][0], 800000)) return list.moves[index - 1];
+                    if (take(history.killers[board.ply][0], FIRST_KILLER_SCORE)) return list.moves[index - 1];
                     break;
                 case Stage::Killer2:
                     stage = Stage::Quiets;
-                    if (take(history.killers[board.ply][1], 799000)) return list.moves[index - 1];
+                    if (take(history.killers[board.ply][1], SECOND_KILLER_SCORE)) return list.moves[index - 1];
                     break;
                 case Stage::Quiets:
                     for (int i = index; i < quietEnd; ++i)
@@ -249,4 +271,5 @@ namespace Saherator::Ordering
             return 0;
         }
     };
+
 } // namespace Saherator::Ordering

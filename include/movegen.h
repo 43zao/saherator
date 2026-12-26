@@ -1,15 +1,13 @@
 #pragma once
 #include "board.h"
 
+// Contains necessary data structures and does move generation for each piece.
+// Enables fast lookup using bitboards and magic bitboards for sliders.
+
+// Tests compare the reference generator with Attacks::generate_legal_fast().
+
 namespace Saherator::MoveGen
 {
-    // Contains necessary data structures and does move generation for each piece.
-    // Enables fast lookup using bitboards and magic bitboards for sliders.
-
-    // Using generate_legal(...) is discouraged.
-    // It makes and unmakes moves to check for legality - unoptimized.
-    // Use Attacks::generate_legal_fast(...) from attacks.h instead!
-
     struct MoveList
     {
         static constexpr U8 MAX_MOVES = 255;
@@ -28,6 +26,7 @@ namespace Saherator::MoveGen
     };
 
     // attack tables
+
     extern U64 pawnMoves[2][64];
     extern U64 pawnAttacks[2][64];
     extern U64 pawnAttackers[2][64];
@@ -97,6 +96,7 @@ namespace Saherator::MoveGen
     // generates the pseudo-legal moves for the current position
     void generate_pseudo_legal(const Board &board, MoveList &list);
 
-    // DEPRECATED: use Attacks::generate_legal_fast(...)
+    // reference implementation, makes and unmakes moves to check legality
     void generate_legal(Board &board, MoveList &list);
+
 } // namespace Saherator::MoveGen

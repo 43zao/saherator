@@ -7,8 +7,8 @@
 
 namespace Saherator::Perft
 {
-    // Classifies a move after it has been made.
-    static void classify_perft_move(Board &board, U32 mv, PerftStats &stats)
+    // classify the move after making it
+    static void classify_perft_move(const Board &board, Move mv, PerftStats &stats)
     {
         int flags = move_flags(mv);
 
@@ -20,14 +20,15 @@ namespace Saherator::Perft
 
         if (flags & MF_PROMO) stats.promotions++;
 
-        // The side to move is now the opponent.
+        // the opponent is now to move
+
         Color movedSide = opposite(board.stm);
         int oppKing = MoveGen::find_king_sq(board, board.stm);
 
         if (MoveGen::square_attacked(board, oppKing, movedSide)) stats.checks++;
     }
 
-    // Poll once per internal node. Unwind every move before propagating a stop.
+    // check for stop once per internal node; undo moves before returning
     static bool count_nodes(Board &board, int depth, PerftStats &stats,
                             const std::atomic<bool> *stop)
     {
@@ -43,11 +44,11 @@ namespace Saherator::Perft
 
         for (int i = 0; i < moves.count; i++)
         {
-            U32 mv = moves.moves[i];
+            const Move mv = moves.moves[i];
 
             board.make_move(mv);
 
-            // Only classify moves on the final ply.
+            // only count move stats on the last ply
             bool complete = true;
             if (depth == 1)
             {
@@ -67,7 +68,7 @@ namespace Saherator::Perft
     }
 
     std::string perft_divide(Board &board, int depth, const std::atomic<bool> &stop,
-                             void (*reportMove)(const std::string &))
+                             const MoveHandler &reportMove)
     {
         if (depth < 1 || depth > Board::MAX_PLY - board.ply)
             return "info string invalid perft depth";
@@ -84,13 +85,13 @@ namespace Saherator::Perft
 
         for (int i = 0; i < moves.count; i++)
         {
-            U32 mv = moves.moves[i];
+            const Move mv = moves.moves[i];
 
             board.make_move(mv);
 
             PerftStats stats;
 
-            // At depth 1, root moves are themselves the final ply.
+            // at depth 1 the root moves are the last ply
             if (depth == 1) classify_perft_move(board, mv, stats);
 
             const bool complete = count_nodes(board, depth - 1, stats, &stop);
@@ -133,35 +134,4 @@ namespace Saherator::Perft
         print(perft_divide(board, depth, stop, print));
     }
 
-    void perft_divide_plain(Board &board, int depth)
-    {
-        if (depth < 1) return;
-
-        MoveGen::MoveList moves;
-        Attacks::generate_legal_fast(board, moves);
-
-        U64 totalNodes = 0;
-
-        for (int i = 0; i < moves.count; i++)
-        {
-            Move mv = moves.moves[i];
-            board.make_move(mv);
-
-            PerftStats stats;
-            perft_recursive(board, depth - 1, stats);
-
-            board.unmake_move();
-
-            totalNodes += stats.nodes;
-
-            std::cout << move_to_string(mv)
-                      << ": "
-                      << stats.nodes
-                      << "\n";
-        }
-
-        std::cout << "\nNodes searched: "
-                  << totalNodes
-                  << "\n";
-    }
 } // namespace Saherator::Perft

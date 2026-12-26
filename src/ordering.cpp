@@ -1,4 +1,5 @@
 #include "ordering.h"
+#include <algorithm>
 #include <cstring>
 
 namespace Saherator::Ordering
@@ -13,8 +14,11 @@ namespace Saherator::Ordering
     void History::begin_search()
     {
         std::memset(killers, 0, sizeof(killers));
+
+        // halve quiet history between searches
         for (auto &side : quiet)
             for (auto &from : side)
                 for (int &entry : from) entry /= 2;
     }
+
 } // namespace Saherator::Ordering

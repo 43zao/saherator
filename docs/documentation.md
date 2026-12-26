@@ -4,12 +4,12 @@
 
 ## Namespaces
 
-Shared types and board operations live in `Saherator`. Each module uses a single C++17 namespace declaration in its header and implementation. For example, `namespace Saherator::Search` can refer to `Board` directly and call `Attacks::generate_legal_fast()` across modules. The global `main()` calls `Saherator::UCI::loop()`.
+Shared types and board operations live in `Saherator`. Each module uses a single C++17 namespace declaration in its header and implementation. For example, `namespace Saherator::Search` can refer to `Board` directly and call `Attacks::generate_legal_fast()` across modules. `main()` creates a `Saherator::UCI::Engine` and calls its `loop()` method.
 
 | Namespace | Responsibilities |
 | --- | --- |
 | `Saherator` | `Board`, `Undo`, `Move`, piece and color definitions, bitboard utilities |
-| `Saherator::MoveGen` | `MoveList`, attack tables, pseudo-legal and legacy move generation |
+| `Saherator::MoveGen` | `MoveList`, attack tables, pseudo-legal and reference move generation |
 | `Saherator::Attacks` | Check detection, pins, legal moves and captures |
 | `Saherator::Eval` | Position evaluation |
 | `Saherator::SEE` | Material exchanges on a single square |
@@ -19,11 +19,11 @@ Shared types and board operations live in `Saherator`. Each module uses a single
 | `Saherator::TimeMan` | Time allocation, deadlines, iteration timing and ponder timing |
 | `Saherator::OpeningBook` | Polyglot books |
 | `Saherator::Tablebase` | Syzygy probing through Fathom |
-| `Saherator::UCI` | Protocol handling |
+| `Saherator::UCI` | `Engine`, command handling and move parsing |
 | `Saherator::Perft` | Move tree counts and divide output |
 | `Saherator::Tests` | Self-tests and NPS benchmarks |
 
-The sections below use names relative to each module. File-local functions and mutable state use `static` in the implementation file.
+The sections below use names relative to each module.
 
 ## Utilities (`utils.h`)
 
@@ -83,18 +83,18 @@ This is primarily intended for things like Zobrist hashing and other hashing-rel
 
 ### Undo System
 
-Moves are fully reversible through an `Undo` stack.
+Moves are fully reversible through `Board::undoStack`, which holds 1,024 `Undo` entries.
 
 Each entry saves the previous Zobrist key, move, moving piece, captured piece, castling rights, en passant target and halfmove clock.
 
 The halfmove clock is reset by pawn moves, captures and promotions (including quiet promotions).
 
-Search, perft and legacy move validation use `make_move()` and `unmake_move()` to traverse the tree.
+Search, perft and the reference move generator use `make_move()` and `unmake_move()` to traverse the tree.
 
 ### FEN Support
 
-- `init_from_fen()` → load arbitrary positions
-- `to_fen()` → export current board state
+- `init_from_fen()` checks the position on a temporary board. If parsing fails, it returns `false` and preserves the board, Zobrist key and undo history.
+- `to_fen()` exports the current board state.
 - `reset()` clears the board and resets counters and rights. Use `init_from_fen(STARTFEN)` for the initial chess position.
 
 ### Zobrist Hashing
@@ -138,11 +138,11 @@ Making and unmaking a move updates the affected piece bitboards and mailbox squa
 
 ### Legacy Attack Detection
 
-The legacy generator uses `square_attacked()` for castling and king safety. Perft also uses it to count checks. Search calls `Attacks::is_in_check()`, which uses `Attacks::attackers_to()`.
+The reference generator uses `square_attacked()` for castling and king safety. Perft also uses it to count checks. Search calls `Attacks::is_in_check()`, which uses `Attacks::attackers_to()`.
 
 ### Legacy Legal Move Generation
 
-The deprecated `generate_legal()` calls `generate_pseudo_legal()`, makes each candidate move, checks king safety and unmakes the move. Search and [perft](#perft) use `Attacks::generate_legal_fast()` instead.
+The reference generator `generate_legal()` calls `generate_pseudo_legal()`, makes each candidate move, checks king safety and unmakes the move. Tests compare this move list with the one from `Attacks::generate_legal_fast()`, which search and [perft](#perft) use.
 
 ---
 
@@ -232,6 +232,8 @@ By default this generates only legal captures. Quiescence enables quiet promotio
 
 The Šaherator engine supports the Universal Chess Interface protocol, which allows it to communicate with GUI clients such as Arena Chess GUI, Cute Chess, or Lichess bot integrations.
 
+`UCI::Engine` owns the current position, UCI options, transposition table, main search worker, helper pool, search control, search thread and output mutex. Each search or perft run takes a copy of the position. The destructor stops and joins any active search before releasing those resources. The opening book and tablebase modules keep their process-wide state.
+
 ### Commands
 
 - `uci`
@@ -242,6 +244,7 @@ The Šaherator engine supports the Universal Chess Interface protocol, which all
 - `go (perft / depth / movetime / time control / movestogo / infinite / ponder)`
 - `ponderhit`
 - `test`
+- `d`
 - `stop`
 - `quit`
 
@@ -274,14 +277,16 @@ The debug command `d` prints the board and its FEN.
 
 ### Position Parsing
 
-The engine accepts a starting position or a six-field FEN followed by an optional move list.
+Use `position startpos` or `position fen` followed by a FEN. Both forms accept an optional `moves` list. The engine also accepts FENs that omit the fullmove number or both counters. The halfmove clock defaults to 0 and the fullmove number to 1.
 
 ```text
 position startpos moves e2e4 e7e5 g1f3
 position fen k3r3/8/8/3pP3/8/8/8/4K3 w - d6 0 2
 ```
 
-The parser reports illegal moves on standard error, skips them and continues from the last valid position.
+The parser checks rank widths, piece counts, pawn placement, side to move, castling rights, en passant and counters. UCI also rejects positions where the side that just moved left its king in check. These checks do not establish that every position is reachable from the starting position.
+
+The engine applies the entire move list to a temporary position. A malformed FEN, an illegal move or a list longer than 1,023 plies produces an `info string` message and leaves the previous position intact. The last undo slot is reserved for the root move.
 
 ### Move Conversion
 
@@ -302,11 +307,11 @@ Each group reports `PASS`, `FAIL` or `SKIP`. The last line starts with `info str
 
 The `info string bench` lines report nodes, elapsed milliseconds and NPS. Perft uses startpos at depth 5 and Kiwipete at depth 4. The search benchmark uses three positions at depth 10 with one thread and a fresh 4 MB hash table for each position. Speed is informational and varies with hardware and system load.
 
-To also check the UCI process, run `python3 tests/test_uci.py /path/to/Saherator`. This standard-library script runs the built-in suite, checks protocol responses and cancellation, and exits with a nonzero status on failure.
+To also check the UCI process, run `python3 tests/test_uci.py /path/to/Saherator`. This standard-library script runs the built-in suite, checks protocol responses, rejected commands, position preservation and cancellation, and exits with a nonzero status on failure.
 
 ### Perft
 
-Run `go perft <depth>` with a positive depth. The worker counts a copy of the position while the UCI loop continues answering commands such as `isready`. Each root move prints as soon as its count finishes. The final summary includes nodes, captures, en passant captures, castles, promotions, checks, elapsed time and NPS. Wait for the `Time:` line before starting another run. Sending `stop`, another `go`, `ucinewgame` or `quit` during the count cancels it and prints `info string perft interrupted` without a final summary. Completed move lines remain visible.
+Run `go perft <depth>` with a positive depth no greater than the number of free undo slots. The worker counts a copy of the position while the UCI loop continues answering commands such as `isready`. Each root move prints as soon as its count finishes. The final summary includes nodes, captures, en passant captures, castles, promotions, checks, elapsed time and NPS. Wait for the `Time:` line before starting another run. Sending `stop`, another `go`, `ucinewgame` or `quit` during the count cancels it and prints `info string perft interrupted` without a final summary. Completed move lines remain visible.
 
 These checks matched Stockfish for every root move.
 
@@ -345,7 +350,7 @@ During a ponder search, `ponderhit` resumes normal timing and `stop` ends the se
 
 | Parameter         | Purpose                                               |
 | ----------------- | ----------------------------------------------------- |
-| `depth`           | Maximum search depth (default `MAX_SEARCH_DEPTH`, 64) |
+| `depth`           | Maximum search depth from 1 to 64 (default 64)       |
 | `movetime`        | Fixed time allocation in milliseconds                 |
 | `wtime` / `btime` | Remaining clock time for each side                    |
 | `winc` / `binc`   | Clock increment for each side                         |
@@ -353,7 +358,9 @@ During a ponder search, `ponderhit` resumes normal timing and `stop` ends the se
 | `infinite`        | Search without a time limit until `stop` is received  |
 | `ponder`          | Start searching while waiting for the opponent's move |
 
-A `go` command with no depth, time or `infinite` parameters is treated as `go infinite`.
+All numeric parameters must be whole decimal integers. `movetime` and `movestogo` must be positive. Clocks and increments can be zero. A zero clock for the side to move gets the minimum time budget. Missing values, overflow and out-of-range values produce an `info string` message and leave any running search in progress.
+
+A `go` command without a depth, `movetime` or remaining clock is treated as `go infinite`.
 
 The parsed time control is passed to the search module and used by the time manager to calculate the initial search budget.
 
@@ -381,7 +388,7 @@ On `ucinewgame` the active search stops, the board resets, the shared table clea
 
 ### Initialization
 
-The UCI loop initializes these subsystems at startup.
+The `UCI::Engine` constructor initializes these subsystems before the command loop starts.
 
 - move generation tables
 - attack and between-square tables
@@ -630,7 +637,7 @@ For example, a queen taking a pawn and immediately falling to an unanswered reca
 
 ### Core Search Architecture
 
-UCI owns the main `SearchWorker`, its `SearchControl`, a `HelperPool` and one `TT::Table`. Each worker searches its own copy of the root board.
+`UCI::Engine` owns the main `SearchWorker`, its `SearchControl`, a `HelperPool` and one `TT::Table`. Each worker searches its own copy of the root board.
 
 | Component | Lifetime and ownership |
 | --- | --- |
@@ -646,7 +653,7 @@ SearchResult find_best_move(Board &board, int maxDepth = MAX_SEARCH_DEPTH,
                             HelperPool *pool = nullptr);
 ```
 
-`MAX_SEARCH_DEPTH` (64) is the default iteration limit. An explicit `go depth N` overrides it. Recursive search separately guards against reaching 200 plies from the root or exhausting the board history.
+`MAX_SEARCH_DEPTH` (64) is the default iteration limit and the largest accepted `go depth` value. Recursive search separately guards against reaching 200 plies from the root or exhausting the board history.
 
 The worker follows this sequence.
 
@@ -905,12 +912,13 @@ Search starts at depth 1 and uses each completed iteration’s best move to orde
 ### Root Search
 
 ```cpp
-static SearchResult search_root(Board &board, int depth, int alpha, int beta);
+SearchResult search_root(Board &board, const MoveGen::MoveList &rootMoves,
+                         int depth, int alpha, int beta);
 ```
 
 The root loop performs four tasks.
 
-- full move list generation
+- copying the legal root moves generated once at the start of the search
 - ordering with the previous iteration's best move first (the root is never stored in the TT)
 - PVS with a full window for the first move and a null window for later moves, followed by a full-window re-search when needed
 - evaluating each root move via negamax

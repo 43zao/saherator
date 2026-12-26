@@ -1,7 +1,6 @@
 #include "uci.h"
 #include "movegen.h"
 #include "search.h"
-#include "search_pool.h"
 #include "timeman.h"
 #include "attacks.h"
 #include "eval.h"
@@ -10,7 +9,6 @@
 #include "perft.h"
 #include "tests.h"
 
-#include <charconv>
 #include <sstream>
 #include <iostream>
 #include <thread>
@@ -20,6 +18,9 @@
 #include <cctype>
 #include <filesystem>
 #include <new>
+#include <exception>
+#include <limits>
+#include <cstddef>
 
 namespace Saherator::UCI
 {
@@ -46,15 +47,8 @@ namespace Saherator::UCI
     static const std::string DEFAULT_SYZYGY_OPTION_VALUE =
         DEFAULT_SYZYGY_PATH.empty() ? "<empty>" : DEFAULT_SYZYGY_PATH;
 
-    static std::thread searchThread;
-    static std::mutex coutMutex;
-    static bool ponderEnabled = true;
-    static std::string bookFile = DEFAULT_BOOK_FILE;
-    static bool ownBook = true;
-    static std::string syzygyPath = DEFAULT_SYZYGY_PATH;
-
     // UCI output (thread-safe)
-    static void uci_print(const std::string &s)
+    void Engine::uci_print(const std::string &s)
     {
         std::lock_guard<std::mutex> lock(coutMutex);
         std::cout << s << std::endl;
@@ -77,7 +71,7 @@ namespace Saherator::UCI
         return "cp " + std::to_string(score);
     }
 
-    static void print_search_info(const Search::SearchInfo &info)
+    void Engine::print_search_info(const Search::SearchInfo &info)
     {
         std::ostringstream os;
         os << "info depth " << info.depth
@@ -94,35 +88,28 @@ namespace Saherator::UCI
         uci_print(os.str());
     }
 
-    static TT::Table table;
-    static Search::SearchControl control;
-    static Search::HelperPool pool(table);
-    static Search::SearchWorker worker(table, control, print_search_info);
-
-    U32 parse_move(Board &board, const std::string &str)
+    Move parse_move(const Board &board, const std::string &str)
     {
-        // uses movegen trick to parse
+        // match the UCI string against legal moves
         MoveGen::MoveList list;
         Attacks::generate_legal_fast(board, list);
 
         for (int i = 0; i < list.count; i++)
         {
-            U32 move = list.moves[i];
+            const Move move = list.moves[i];
 
-            if (move_to_string(move) == str)
-                return move;
+            if (move_to_string(move) == str) return move;
         }
 
         return 0;
     }
 
-    // meant to be called in a separate thread
-    // searches for the best move
-    static void search_worker(Board board, int depth)
+    // run the search on a separate thread
+    void Engine::search_worker(Board board, int depth)
     {
-        Search::SearchResult result = worker.find_best_move(board, depth, &pool);
+        const Search::SearchResult result = worker.find_best_move(board, depth, &pool);
 
-        // Even a book hit or a completed depth limit must wait for permission.
+        // delay bestmove during ponder or infinite search, even on a book hit
         while (!control.stopped() && (control.is_pondering() || control.timer.infinite()))
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
@@ -145,8 +132,14 @@ namespace Saherator::UCI
         uci_print(output);
     }
 
-    // stops search safely
-    static void stop_search_thread()
+    void Engine::perft_worker(Board board, int depth)
+    {
+        auto print = [this](const std::string &line) { uci_print(line); };
+        uci_print(Perft::perft_divide(board, depth, control.stopRequested, print));
+    }
+
+    // stop and join the active search thread
+    void Engine::stop_search_thread()
     {
         control.stop();
         if (searchThread.joinable()) searchThread.join();
@@ -163,13 +156,14 @@ namespace Saherator::UCI
 
     static std::string lowercase(std::string value)
     {
-        for (char &ch : value) {
+        for (char &ch : value)
+        {
             ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         }
         return value;
     }
 
-    static void handle_setoption(std::istringstream &iss)
+    void Engine::handle_setoption(std::istringstream &iss)
     {
         std::string token;
         if (!(iss >> token) || lowercase(token) != "name") return;
@@ -212,9 +206,7 @@ namespace Saherator::UCI
         if (optionId == "threads")
         {
             int count = 0;
-            const auto end = value.data() + value.size();
-            const auto parsed = std::from_chars(value.data(), end, count);
-            if (parsed.ec != std::errc{} || parsed.ptr != end || count < 1 || count > Search::MAX_THREADS)
+            if (!parse_integer(value, count) || count < 1 || count > Search::MAX_THREADS)
             {
                 uci_print("info string Threads expects an integer between 1 and " +
                           std::to_string(Search::MAX_THREADS));
@@ -236,25 +228,16 @@ namespace Saherator::UCI
 
         if (optionId == "hash")
         {
+            const std::string range = std::to_string(TT::MIN_HASH_SIZE) + " and " +
+                                      std::to_string(TT::MAX_HASH_SIZE) + " MB";
             if (!hasValue)
             {
-                uci_print("info string Hash expects a value between 4 and 512 MB");
+                uci_print("info string Hash expects a value between " + range);
                 return;
             }
 
             int hashSize;
-            try
-            {
-                size_t parsedChars = 0;
-                hashSize = std::stoi(value, &parsedChars);
-
-                if (parsedChars != value.size())
-                {
-                    uci_print("info string Hash expects an integer value");
-                    return;
-                }
-            }
-            catch (...)
+            if (!parse_integer(value, hashSize))
             {
                 uci_print("info string Hash expects an integer value");
                 return;
@@ -262,7 +245,7 @@ namespace Saherator::UCI
 
             if (hashSize < TT::MIN_HASH_SIZE || hashSize > TT::MAX_HASH_SIZE)
             {
-                uci_print("info string Hash must be between 4 and 512 MB");
+                uci_print("info string Hash must be between " + range);
                 return;
             }
 
@@ -296,21 +279,23 @@ namespace Saherator::UCI
             return;
         }
 
+        if (optionId != "bookfile" && optionId != "syzygypath") return;
+
+        if (!hasValue)
+        {
+            const std::string name = optionId == "bookfile" ? "BookFile" : "SyzygyPath";
+            uci_print("info string " + name + " expects a path or <empty>");
+            return;
+        }
+
+        if (value == "<empty>") value.clear();
+        else if (value.size() >= 2 && value.front() == '"' && value.back() == '"')
+            value = value.substr(1, value.size() - 2);
+
+        stop_search_thread();
+
         if (optionId == "bookfile")
         {
-            if (!hasValue)
-            {
-                uci_print("info string BookFile expects a path or <empty>");
-                return;
-            }
-
-            if (value == "<empty>") value.clear();
-            else if (value.size() >= 2 && value.front() == '"' && value.back() == '"')
-            {
-                value = value.substr(1, value.size() - 2);
-            }
-
-            stop_search_thread();
             bookFile = value;
             if (OpeningBook::initialize(bookFile))
             {
@@ -323,20 +308,8 @@ namespace Saherator::UCI
                     : "info string could not load opening book: " + bookFile);
             }
         }
-
-        if (optionId == "syzygypath")
+        else
         {
-            if (!hasValue)
-            {
-                uci_print("info string SyzygyPath expects a path or <empty>");
-                return;
-            }
-
-            if (value == "<empty>") value.clear();
-            else if (value.size() >= 2 && value.front() == '"' && value.back() == '"')
-                value = value.substr(1, value.size() - 2);
-
-            stop_search_thread();
             syzygyPath = value;
             if (Tablebase::initialize(syzygyPath))
                 uci_print("info string loaded Syzygy tablebases up to " + std::to_string(Tablebase::largest()) + " pieces");
@@ -348,143 +321,143 @@ namespace Saherator::UCI
         }
     }
 
-    //--------------------------------------------------
+    // =========================================
     // POSITION
-    //--------------------------------------------------
+    // =========================================
 
-    static void handle_position(Board &board, std::istringstream &iss)
+    void Engine::handle_position(std::istringstream &iss)
     {
+        Board next;
         std::string token;
         iss >> token;
 
         if (token == "startpos")
         {
-            board.init_from_fen(STARTFEN);
+            next.init_from_fen(STARTFEN);
+            if (iss >> token && token != "moves")
+            {
+                uci_print("info string expected moves after startpos");
+                return;
+            }
         }
         else if (token == "fen")
         {
             std::string fen;
-            std::string part;
-
-            for (int i = 0; i < 6 && iss >> part; i++)
+            while (iss >> token && token != "moves")
             {
-                if (part == "moves") break;
-
-                if (!fen.empty()) fen += " ";
-
-                fen += part;
+                if (!fen.empty()) fen += ' ';
+                fen += token;
             }
 
-            board.init_from_fen(fen.c_str());
+            // the side that just moved cannot have left its king in check
+            if (!next.init_from_fen(fen.c_str()) ||
+                Attacks::attackers_to(next, MoveGen::find_king_sq(next, opposite(next.stm)),
+                                      next.occ[BOTH], next.stm))
+            {
+                uci_print("info string invalid FEN");
+                return;
+            }
+        }
+        else
+        {
+            uci_print("info string expected startpos or fen");
+            return;
         }
 
         while (iss >> token)
         {
-            if (token == "moves") continue;
+            // leave room for the root move on the undo stack
+            if (next.ply >= Board::MAX_PLY - 1)
+            {
+                uci_print("info string move list too long");
+                return;
+            }
 
-            U32 move = parse_move(board, token);
-
-            if (move)
-                board.make_move(move);
-            else
-                std::cerr << "Illegal move: " << token << "\n";
+            const Move move = parse_move(next, token);
+            if (!move)
+            {
+                uci_print("info string illegal move " + token);
+                return;
+            }
+            next.make_move(move);
         }
+
+        position = next;
     }
 
-    //--------------------------------------------------
+    // =========================================
     // GO
-    //--------------------------------------------------
+    // =========================================
 
-    static void handle_go(Board &board, std::istringstream &iss)
+    void Engine::handle_go(std::istringstream &iss)
     {
         TimeMan::TimeControl tc;
-
         int depth = Search::MAX_SEARCH_DEPTH;
         int perftDepth = -1;
         bool ponder = false, depthGiven = false;
 
-        std::string token;
+        auto read_limit = [&iss](int &field, int minimum, int maximum = std::numeric_limits<int>::max())
+        {
+            std::string value;
+            return (iss >> value) && parse_integer(value, field) && field >= minimum && field <= maximum;
+        };
 
+        std::string token;
         while (iss >> token)
         {
-            if (token == "perft")
+            bool valid = true;
+            if (token == "depth")
             {
-                if (!(iss >> perftDepth) || perftDepth < 1)
-                {
-                    uci_print("info string invalid perft depth");
-                    return;
-                }
-            }
-            else if (token == "depth")
-            {
-                iss >> depth;
                 depthGiven = true;
+                valid = read_limit(depth, 1, Search::MAX_SEARCH_DEPTH);
             }
-            else if (token == "movetime")
+            else if (token == "perft") valid = read_limit(perftDepth, 1, Board::MAX_PLY - position.ply);
+            else if (token == "movetime") valid = read_limit(tc.movetime, 1);
+            else if (token == "movestogo") valid = read_limit(tc.movestogo, 1);
+            else if (token == "wtime") valid = read_limit(tc.wtime, 0);
+            else if (token == "btime") valid = read_limit(tc.btime, 0);
+            else if (token == "winc") valid = read_limit(tc.winc, 0);
+            else if (token == "binc") valid = read_limit(tc.binc, 0);
+            else if (token == "infinite") tc.infinite = true;
+            else if (token == "ponder") ponder = ponderEnabled;
+
+            if (!valid)
             {
-                iss >> tc.movetime;
-            }
-            else if (token == "wtime")
-            {
-                iss >> tc.wtime;
-            }
-            else if (token == "btime")
-            {
-                iss >> tc.btime;
-            }
-            else if (token == "winc")
-            {
-                iss >> tc.winc;
-            }
-            else if (token == "binc")
-            {
-                iss >> tc.binc;
-            }
-            else if (token == "movestogo")
-            {
-                iss >> tc.movestogo;
-            }
-            else if (token == "infinite")
-            {
-                tc.infinite = true;
-            }
-            else if (token == "ponder")
-            {
-                ponder = ponderEnabled;
+                uci_print("info string invalid " + token);
+                return;
             }
         }
 
-        if (!depthGiven && tc.movetime <= 0 && tc.wtime <= 0 && tc.btime <= 0) {
+        if (!depthGiven && tc.movetime < 0 && tc.wtime < 0 && tc.btime < 0)
             tc.infinite = true;
-        }
 
-        // Stop old search cleanly
+        // stop the previous search
         stop_search_thread();
 
-        // Perft execution
+        // perft
         if (perftDepth >= 0)
         {
             control.prepare({}, false);
-            searchThread = std::thread([board, perftDepth]() mutable {
-                uci_print(Perft::perft_divide(board, perftDepth, control.stopRequested, uci_print));
-            });
+            searchThread = std::thread(&Engine::perft_worker, this, position, perftDepth);
             return;
         }
 
         control.prepare(tc, ponder);
 
-        // Launch search thread
-        searchThread = std::thread(search_worker, board, depth);
+        // start the search thread
+        searchThread = std::thread(&Engine::search_worker, this, position, depth);
     }
 
-
-    //--------------------------------------------------
+    // =========================================
     // MAIN LOOP
-    //--------------------------------------------------
+    // =========================================
 
-    void loop()
+    Engine::Engine()
+        : pool(table),
+          worker(table, control, [this](const Search::SearchInfo &info) { print_search_info(info); }),
+          bookFile(DEFAULT_BOOK_FILE), syzygyPath(DEFAULT_SYZYGY_PATH)
     {
-        // IMPORTANT: initializes all data structures
+        // initialize engine tables and opening book
         MoveGen::init_movegen();
         Attacks::init_between_tables();
         table.resize(TT::DEFAULT_HASH_SIZE);
@@ -493,9 +466,16 @@ namespace Saherator::UCI
         OpeningBook::set_enabled(ownBook);
         Tablebase::initialize(syzygyPath);
 
-        Board board;
-        board.init_from_fen(STARTFEN);
+        position.init_from_fen(STARTFEN);
+    }
 
+    Engine::~Engine()
+    {
+        stop_search_thread();
+    }
+
+    void Engine::loop()
+    {
         std::string line;
 
         while (std::getline(std::cin, line))
@@ -505,9 +485,9 @@ namespace Saherator::UCI
             std::string command;
             iss >> command;
 
-            //--------------------------------------------------
+            // =========================================
             // UCI INIT
-            //--------------------------------------------------
+            // =========================================
 
             if (command == "uci")
             {
@@ -524,84 +504,84 @@ namespace Saherator::UCI
                 uci_print("uciok");
             }
 
-            //--------------------------------------------------
+            // =========================================
             // OPTIONS
-            //--------------------------------------------------
+            // =========================================
 
             else if (command == "setoption")
             {
                 handle_setoption(iss);
             }
 
-            //--------------------------------------------------
+            // =========================================
             // READY
-            //--------------------------------------------------
+            // =========================================
 
             else if (command == "isready")
             {
                 uci_print("readyok");
             }
 
-            //--------------------------------------------------
+            // =========================================
             // NEW GAME
-            //--------------------------------------------------
+            // =========================================
 
             else if (command == "ucinewgame")
             {
                 stop_search_thread();
-                board.init_from_fen(STARTFEN);
+                position.init_from_fen(STARTFEN);
                 worker.new_game();
                 pool.clear_history();
             }
 
-            //--------------------------------------------------
+            // =========================================
             // POSITION
-            //--------------------------------------------------
+            // =========================================
 
             else if (command == "position")
             {
-                handle_position(board, iss);
+                handle_position(iss);
             }
 
-            //--------------------------------------------------
+            // =========================================
             // GO
-            //--------------------------------------------------
+            // =========================================
 
             else if (command == "go")
             {
-                handle_go(board, iss);
+                handle_go(iss);
             }
 
-            //--------------------------------------------------
+            // =========================================
             // STOP
-            //--------------------------------------------------
+            // =========================================
 
             else if (command == "stop")
             {
                 stop_search_thread();
             }
 
-            //--------------------------------------------------
+            // =========================================
             // PONDERHIT
-            //--------------------------------------------------
+            // =========================================
 
             else if (command == "ponderhit")
             {
                 control.ponderhit();
             }
 
-            //--------------------------------------------------
+            // =========================================
             // QUIT
-            //--------------------------------------------------
+            // =========================================
 
             else if (command == "quit")
             {
                 break;
             }
 
-            //--------------------------------------------------
+            // =========================================
             // DEBUG
-            //--------------------------------------------------
+            // =========================================
 
             else if (command == "test")
             {
@@ -611,11 +591,11 @@ namespace Saherator::UCI
             else if (command == "d")
             {
                 std::lock_guard<std::mutex> lock(coutMutex);
-                board.print_board();
-                std::cout << "\nFEN: " << board.to_fen() << std::endl;
+                position.print_board();
+                std::cout << "\nFEN: " << position.to_fen() << std::endl;
             }
         }
-        stop_search_thread(); // Both quit and end of input.
+        stop_search_thread();   // quit or end of input
     }
 
 } // namespace Saherator::UCI

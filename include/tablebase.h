@@ -14,13 +14,14 @@ namespace Saherator::Tablebase
         Stalemate
     };
 
-    // Loads Syzygy files from a Fathom path list. An empty path unloads them.
+    // loads Syzygy files from a Fathom path list, an empty path unloads them
     bool initialize(const std::string &path);
     unsigned largest();
 
-    // Returns WDL from the side-to-move perspective (-2 loss, 0 draw, +2 win).
+    // returns WDL from the side-to-move perspective (-2 loss, 0 draw, +2 win)
     bool probe_wdl(const Board &board, int &wdl);
 
-    // Probes the root position using DTZ when available and returns its move/WDL.
+    // probes the root position using DTZ when available and returns its move/WDL
     RootStatus probe_root(const Board &board, Move &move, int &wdl);
+
 } // namespace Saherator::Tablebase

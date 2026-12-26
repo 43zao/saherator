@@ -88,6 +88,8 @@ setoption name SyzygyPath value /path/to/syzygy
 
 All workers share the configured hash budget. With multiple threads, different search timings can produce different moves. See [Lazy SMP](docs/documentation.md#lazy-smp) for worker coordination and node reporting.
 
+The engine accepts `go depth` values from 1 to 64. It reports invalid [positions](docs/documentation.md#position-parsing) and [search limits](docs/documentation.md#time-control-commands) through `info string` and keeps the previous position or active search intact.
+
 ### Syzygy setup
 
 Every build includes Fathom. Set `SyzygyPath` in your GUI to enable [tablebase probing](docs/documentation.md#syzygy-endgame-tablebases) without rebuilding. To use the source checkout’s `tablebases/syzygy-3-5` directory by default, configure with `-DSAHERATOR_ENABLE_SYZYGY=ON`.

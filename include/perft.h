@@ -1,10 +1,14 @@
 #pragma once
 #include "board.h"
 #include <atomic>
+#include <functional>
+#include <string>
+
+// Standard perft tests for move generation correctness.
 
 namespace Saherator::Perft
 {
-    // Standard perft tests for move generation correctness.
+    using MoveHandler = std::function<void(const std::string &)>;
 
     struct PerftStats
     {
@@ -28,14 +32,11 @@ namespace Saherator::Perft
 
     void perft_recursive(Board &board, int depth, PerftStats &stats);
 
-    // Emit each completed root move immediately and return the summary or stop message.
+    // emits each completed root move immediately and returns the summary or stop message
     std::string perft_divide(Board &board, int depth, const std::atomic<bool> &stop,
-                             void (*reportMove)(const std::string &));
+                             const MoveHandler &reportMove);
 
     // prints stats per root node
     void perft_divide(Board &board, int depth);
 
-    // prints only the node count
-    // used for perft_diff.py testing against stockfish perft
-    void perft_divide_plain(Board &board, int depth);
 } // namespace Saherator::Perft

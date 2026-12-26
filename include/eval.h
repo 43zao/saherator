@@ -1,7 +1,7 @@
 #pragma once
 #include "board.h"
 
-// Handcrafted and texel tuned chess position evaluation.
+// Handcrafted and Texel-tuned chess position evaluation.
 
 // IMPLEMENTS:
 // PeSTO-inspired middlegame/endgame material values and PSTs
@@ -26,16 +26,18 @@
 namespace Saherator::Eval
 {
     constexpr int MATE_SCORE = 30000;
-    // Score bands (all use the game ply):
+
+    // score bands (all use the game ply):
     //   |score| >= MATE_BOUND : forced mate
     //   |score| >= TB_BOUND   : tablebase win/loss (or mate)
+
     constexpr int MATE_BOUND = MATE_SCORE - 1000;
     constexpr int TB_WIN_SCORE = MATE_SCORE - 2000;
     constexpr int TB_BOUND = TB_WIN_SCORE - 1000;
     constexpr int INF = 32000;
 
     // MATERIAL VALUES
-    // Piece order: pawn, knight, bishop, rook, queen, king.
+    // piece order: pawn, knight, bishop, rook, queen, king
 
     static constexpr int mgValue[6] = {
         82, 337, 365, 477, 1025, 0
@@ -46,16 +48,17 @@ namespace Saherator::Eval
     };
 
     // PIECE-SQUARE TABLES
-    // Generated during init_eval().
+    // generated during init_eval()
 
     extern int mgTable[12][64];
     extern int egTable[12][64];
 
     // PUBLIC FUNCTIONS
-    
-    // Initializes passed-pawn masks and piece-square tables.
+
+    // initializes passed-pawn masks and piece-square tables
     void init_eval();
 
-    // Evaluates a position from the side-to-move perspective.
-    int evaluate(const Board& board);
+    // evaluates a position from the side-to-move perspective
+    int evaluate(const Board &board);
+
 } // namespace Saherator::Eval

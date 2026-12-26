@@ -1,10 +1,12 @@
 #include "movegen.h"
-#include <array>
+#include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 
 namespace Saherator::MoveGen
 {
     // attack tables
+
     U64 pawnMoves[2][64];
     U64 pawnAttacks[2][64];
     U64 pawnAttackers[2][64];
@@ -12,10 +14,12 @@ namespace Saherator::MoveGen
     U64 kingAttacks[64];
 
     // masks
+
     U64 bishopMasks[64];
     U64 rookMasks[64];
 
     // shifts
+
     int bishopShifts[64];
     int rookShifts[64];
 
@@ -59,12 +63,12 @@ namespace Saherator::MoveGen
         0x20030a0244872ULL, 0x12001008414402ULL, 0x2006104900a0804ULL, 0x1004081002402ULL
     };
 
-    U64 bishopAttacks[64][512];     // max occupancy for bishop is 512
-    U64 rookAttacks[64][4096];      // max occupancy for rook is 4096
+    U64 bishopAttacks[64][512];     // up to 512 bishop occupancies per square
+    U64 rookAttacks[64][4096];      // up to 4096 rook occupancies per square
 
     // helpers
 
-    inline static U64 flip_vertical(U64 bb)
+    static inline U64 flip_vertical(U64 bb)
     {
         bb = ((bb >> 8) & 0x00FF00FF00FF00FFULL) | ((bb & 0x00FF00FF00FF00FFULL) << 8);
         bb = ((bb >> 16) & 0x0000FFFF0000FFFFULL) | ((bb & 0x0000FFFF0000FFFFULL) << 16);
@@ -81,9 +85,6 @@ namespace Saherator::MoveGen
     static inline int file_of(int sq) { return sq & 7; }
 
     static inline int north_sq(int sq) { return on_board(sq) ? sq + 8 : -1; }
-    static inline int south_sq(int sq) { return on_board(sq) ? sq - 8 : -1; }
-    static inline int east_sq(int sq) { return (file_of(sq) < 7) ? sq + 1 : -1; }
-    static inline int west_sq(int sq) { return (file_of(sq) > 0) ? sq - 1 : -1; }
 
     static inline int north_east_sq(int sq)
     {
@@ -106,15 +107,14 @@ namespace Saherator::MoveGen
         return (r >= 0 && f >= 0) ? (sq - 9) : -1;
     }
 
-    // generate the i-th occupancy variation for a given mask
-    static U64 set_occupancy(int index, int bits_in_mask, U64 mask)
+    // generate the i-th occupancy for a given mask
+    static U64 set_occupancy(int index, int bitsInMask, U64 mask)
     {
         U64 occupancy = 0ULL;
         U64 temp = mask;
-        for (int i = 0; i < bits_in_mask; ++i)
+        for (int i = 0; i < bitsInMask; ++i)
         {
-            int square = bit_scan_forward(temp);
-            (void)pop_lsb(temp);
+            const int square = pop_lsb(temp);
             if (index & (1 << i)) set_bit(occupancy, square);
         }
         return occupancy;
@@ -123,15 +123,15 @@ namespace Saherator::MoveGen
     void init_movegen()
     {
         // clear
-        memset(pawnMoves, 0, sizeof(pawnMoves));
-        memset(pawnAttacks, 0, sizeof(pawnAttacks));
-        memset(pawnAttackers, 0, sizeof(pawnAttackers));
-        memset(knightAttacks, 0, sizeof(knightAttacks));
-        memset(kingAttacks, 0, sizeof(kingAttacks));
-        memset(bishopMasks, 0, sizeof(bishopMasks));
-        memset(rookMasks, 0, sizeof(rookMasks));
-        memset(bishopAttacks, 0, sizeof(bishopAttacks));
-        memset(rookAttacks, 0, sizeof(rookAttacks));
+        std::memset(pawnMoves, 0, sizeof(pawnMoves));
+        std::memset(pawnAttacks, 0, sizeof(pawnAttacks));
+        std::memset(pawnAttackers, 0, sizeof(pawnAttackers));
+        std::memset(knightAttacks, 0, sizeof(knightAttacks));
+        std::memset(kingAttacks, 0, sizeof(kingAttacks));
+        std::memset(bishopMasks, 0, sizeof(bishopMasks));
+        std::memset(rookMasks, 0, sizeof(rookMasks));
+        std::memset(bishopAttacks, 0, sizeof(bishopAttacks));
+        std::memset(rookAttacks, 0, sizeof(rookAttacks));
 
         for (int sq = 0; sq < 64; ++sq)
         {
@@ -140,28 +140,22 @@ namespace Saherator::MoveGen
 
             int ne = north_east_sq(sq);
             int nw = north_west_sq(sq);
-            if (ne != -1)
-                whiteAtk |= bit_at(ne);
-            if (nw != -1)
-                whiteAtk |= bit_at(nw);
+            if (ne != -1) whiteAtk |= bit_at(ne);
+            if (nw != -1) whiteAtk |= bit_at(nw);
             pawnAttacks[WHITE][sq] = whiteAtk;
 
             int se = south_east_sq(sq);
             int sw = south_west_sq(sq);
-            if (se != -1)
-                whiteAtkrs |= bit_at(se);
-            if (sw != -1)
-                whiteAtkrs |= bit_at(sw);
+            if (se != -1) whiteAtkrs |= bit_at(se);
+            if (sw != -1) whiteAtkrs |= bit_at(sw);
             pawnAttackers[WHITE][sq] = whiteAtkrs;
 
             int one = north_sq(sq);
-            if (one != -1)
-                whiteMove |= bit_at(one);
+            if (one != -1) whiteMove |= bit_at(one);
             if (rank_of(sq) == 1)
             {
                 int two = one != -1 ? north_sq(one) : -1;
-                if (two != -1)
-                    whiteMove |= bit_at(two);
+                if (two != -1) whiteMove |= bit_at(two);
             }
             pawnMoves[WHITE][sq] = whiteMove;
 
@@ -178,13 +172,13 @@ namespace Saherator::MoveGen
                 for (int d = 0; d < 8; ++d)
                 {
                     int to = sq + deltas[d];
-                    if (!on_board(to))
-                        continue;
+                    if (!on_board(to)) continue;
+
                     // exclude wrap-around by checking file/rank diffs
+
                     int fr = rank_of(sq), ff = file_of(sq);
                     int tr = rank_of(to), tf = file_of(to);
-                    if (std::abs(fr - tr) + std::abs(ff - tf) == 3)
-                        attacks |= bit_at(to);
+                    if (std::abs(fr - tr) + std::abs(ff - tf) == 3) attacks |= bit_at(to);
                 }
                 knightAttacks[sq] = attacks;
             }
@@ -196,11 +190,10 @@ namespace Saherator::MoveGen
                 for (int k = 0; k < 8; ++k)
                 {
                     int to = sq + offsets[k];
-                    if (!on_board(to))
-                        continue;
+                    if (!on_board(to)) continue;
+
                     // check wrap-around for east/west moves
-                    if (std::abs(file_of(to) - file_of(sq)) > 1)
-                        continue;
+                    if (std::abs(file_of(to) - file_of(sq)) > 1) continue;
                     attacks |= bit_at(to);
                 }
                 kingAttacks[sq] = attacks;
@@ -208,8 +201,6 @@ namespace Saherator::MoveGen
         }
 
         // sliding masks
-        std::array<std::vector<int>, 64> bMaskSquares{};
-        std::array<std::vector<int>, 64> rMaskSquares{};
         for (int sq = 0; sq < 64; ++sq)
         {
             int rank = rank_of(sq);
@@ -236,22 +227,15 @@ namespace Saherator::MoveGen
                 set_bit(rMask, rank * 8 + f);
             rookMasks[sq] = rMask;
 
-            for (int s = 0; s < 64; ++s)
-            {
-                if (bMask & (1ULL << s))
-                    bMaskSquares[sq].push_back(s);
-                if (rMask & (1ULL << s))
-                    rMaskSquares[sq].push_back(s);
-            }
-            bishopShifts[sq] = 64 - (int)bMaskSquares[sq].size();
-            rookShifts[sq] = 64 - (int)rMaskSquares[sq].size();
+            bishopShifts[sq] = 64 - bit_count(bMask);
+            rookShifts[sq] = 64 - bit_count(rMask);
         }
 
         // compute bishop & rook attack tables
         for (int sq = 0; sq < 64; ++sq)
         {
-            int bBits = bit_count(bishopMasks[sq]);
-            int bOccCount = (bBits == 0) ? 1 : (1 << bBits);
+            const int bBits = 64 - bishopShifts[sq];
+            const int bOccCount = 1 << bBits;
             for (int index = 0; index < bOccCount; ++index)
             {
                 U64 occ = set_occupancy(index, bBits, bishopMasks[sq]);
@@ -261,68 +245,60 @@ namespace Saherator::MoveGen
                 for (int r = r0 + 1, f = f0 + 1; r <= 7 && f <= 7; ++r, ++f)
                 {
                     attacks |= bit_at(r * 8 + f);
-                    if (occ & bit_at(r * 8 + f))
-                        break;
+                    if (occ & bit_at(r * 8 + f)) break;
                 }
                 for (int r = r0 + 1, f = f0 - 1; r <= 7 && f >= 0; ++r, --f)
                 {
                     attacks |= bit_at(r * 8 + f);
-                    if (occ & bit_at(r * 8 + f))
-                        break;
+                    if (occ & bit_at(r * 8 + f)) break;
                 }
                 for (int r = r0 - 1, f = f0 + 1; r >= 0 && f <= 7; --r, ++f)
                 {
                     attacks |= bit_at(r * 8 + f);
-                    if (occ & bit_at(r * 8 + f))
-                        break;
+                    if (occ & bit_at(r * 8 + f)) break;
                 }
                 for (int r = r0 - 1, f = f0 - 1; r >= 0 && f >= 0; --r, --f)
                 {
                     attacks |= bit_at(r * 8 + f);
-                    if (occ & bit_at(r * 8 + f))
-                        break;
+                    if (occ & bit_at(r * 8 + f)) break;
                 }
 
-                U64 magic_index = (occ * bishopMagics[sq]) >> bishopShifts[sq];
-                bishopAttacks[sq][magic_index] = attacks;
+                const U64 magicIndex = (occ * bishopMagics[sq]) >> bishopShifts[sq];
+                bishopAttacks[sq][magicIndex] = attacks;
             }
 
-            int rBits = bit_count(rookMasks[sq]);
-            int rOccCount = (rBits == 0) ? 1 : (1 << rBits);
+            const int rBits = 64 - rookShifts[sq];
+            const int rOccCount = 1 << rBits;
             for (int index = 0; index < rOccCount; ++index)
             {
                 U64 occ = set_occupancy(index, rBits, rookMasks[sq]);
-                U64 occ_masked = occ & rookMasks[sq];
+                const U64 occMasked = occ & rookMasks[sq];
 
                 int r0 = rank_of(sq), f0 = file_of(sq);
                 U64 attacks = 0ULL;
                 for (int r = r0 + 1; r <= 7; ++r)
                 {
                     attacks |= bit_at(r * 8 + f0);
-                    if (occ & bit_at(r * 8 + f0))
-                        break;
+                    if (occ & bit_at(r * 8 + f0)) break;
                 }
                 for (int r = r0 - 1; r >= 0; --r)
                 {
                     attacks |= bit_at(r * 8 + f0);
-                    if (occ & bit_at(r * 8 + f0))
-                        break;
+                    if (occ & bit_at(r * 8 + f0)) break;
                 }
                 for (int f = f0 + 1; f <= 7; ++f)
                 {
                     attacks |= bit_at(r0 * 8 + f);
-                    if (occ & bit_at(r0 * 8 + f))
-                        break;
+                    if (occ & bit_at(r0 * 8 + f)) break;
                 }
                 for (int f = f0 - 1; f >= 0; --f)
                 {
                     attacks |= bit_at(r0 * 8 + f);
-                    if (occ & bit_at(r0 * 8 + f))
-                        break;
+                    if (occ & bit_at(r0 * 8 + f)) break;
                 }
 
-                U64 magic_index = (occ_masked * rookMagics[sq]) >> rookShifts[sq];
-                rookAttacks[sq][(size_t)magic_index] = attacks;
+                const U64 magicIndex = (occMasked * rookMagics[sq]) >> rookShifts[sq];
+                rookAttacks[sq][magicIndex] = attacks;
             }
         }
     }
@@ -331,32 +307,27 @@ namespace Saherator::MoveGen
     {
         U64 occ = board.occ[BOTH];
 
-        // Pawns
+        // pawns
         U64 pawnBB = board.pieces[bySide == WHITE ? W_P : B_P];
-        if (get_pawn_attackers(bySide, sq) & pawnBB)
-            return true;
+        if (get_pawn_attackers(bySide, sq) & pawnBB) return true;
 
-        // Knights
+        // knights
         U64 knightBB = board.pieces[bySide == WHITE ? W_N : B_N];
-        if (get_knight_attacks(sq) & knightBB)
-            return true;
+        if (get_knight_attacks(sq) & knightBB) return true;
 
-        // Kings
+        // kings
         U64 kingBB = board.pieces[bySide == WHITE ? W_K : B_K];
-        if (get_king_attacks(sq) & kingBB)
-            return true;
+        if (get_king_attacks(sq) & kingBB) return true;
 
-        // Bishops and Queens (diagonals)
+        // bishops and queens (diagonals)
         U64 bishopQueenBB = board.pieces[bySide == WHITE ? W_B : B_B] |
                             board.pieces[bySide == WHITE ? W_Q : B_Q];
-        if (get_bishop_attacks(sq, occ) & bishopQueenBB)
-            return true;
+        if (get_bishop_attacks(sq, occ) & bishopQueenBB) return true;
 
-        // Rooks and Queens (orthogonals)
+        // rooks and queens (ranks and files)
         U64 rookQueenBB = board.pieces[bySide == WHITE ? W_R : B_R] |
                           board.pieces[bySide == WHITE ? W_Q : B_Q];
-        if (get_rook_attacks(sq, occ) & rookQueenBB)
-            return true;
+        if (get_rook_attacks(sq, occ) & rookQueenBB) return true;
 
         return false;
     }
@@ -372,12 +343,12 @@ namespace Saherator::MoveGen
         U64 usOcc = board.occ[us];
         U64 themOcc = board.occ[them];
 
-        auto add_slider_moves = [&](U64 pieces, auto attack_fn, int pieceType)
+        auto add_slider_moves = [&](U64 pieces, auto attackFn, int pieceType)
         {
             while (pieces)
             {
                 int sq = pop_lsb(pieces);
-                U64 targets = attack_fn(sq, occ) & ~usOcc;
+                U64 targets = attackFn(sq, occ) & ~usOcc;
 
                 while (targets)
                 {
@@ -394,7 +365,10 @@ namespace Saherator::MoveGen
             }
         };
 
-        // ================= PAWNS =================
+        // =========================================
+        // PAWNS
+        // =========================================
+
         U64 pawns = board.pieces[us == WHITE ? W_P : B_P];
 
         while (pawns)
@@ -505,7 +479,10 @@ namespace Saherator::MoveGen
             }
         }
 
-        // ================= KNIGHTS =================
+        // =========================================
+        // KNIGHTS
+        // =========================================
+
         U64 knights = board.pieces[us == WHITE ? W_N : B_N];
 
         while (knights)
@@ -528,19 +505,28 @@ namespace Saherator::MoveGen
             }
         }
 
-        // ================= BISHOPS =================
+        // =========================================
+        // BISHOPS
+        // =========================================
+
         add_slider_moves(
             board.pieces[us == WHITE ? W_B : B_B],
             get_bishop_attacks,
             us == WHITE ? W_B : B_B);
 
-        // ================= ROOKS =================
+        // =========================================
+        // ROOKS
+        // =========================================
+
         add_slider_moves(
             board.pieces[us == WHITE ? W_R : B_R],
             get_rook_attacks,
             us == WHITE ? W_R : B_R);
 
-        // ================= QUEENS =================
+        // =========================================
+        // QUEENS
+        // =========================================
+
         U64 queens = board.pieces[us == WHITE ? W_Q : B_Q];
 
         while (queens)
@@ -567,7 +553,10 @@ namespace Saherator::MoveGen
             }
         }
 
-        // ================= KING =================
+        // =========================================
+        // KING
+        // =========================================
+
         U64 king = board.pieces[us == WHITE ? W_K : B_K];
 
         if (king)
@@ -658,4 +647,5 @@ namespace Saherator::MoveGen
         list.count = legal.count;
         memcpy(list.moves, legal.moves, legal.count * sizeof(Move));
     }
+
 } // namespace Saherator::MoveGen

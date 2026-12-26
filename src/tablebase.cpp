@@ -32,7 +32,8 @@ namespace Saherator::Tablebase
             board.pieces[W_N] | board.pieces[B_N],
             board.pieces[W_P] | board.pieces[B_P],
             board.ep < 0 ? 0U : static_cast<unsigned>(board.ep),
-            board.stm == WHITE};
+            board.stm == WHITE
+        };
     }
 
     static bool can_probe(const Board &board)
@@ -47,6 +48,8 @@ namespace Saherator::Tablebase
         {
         case TB_WIN: return 2;
         case TB_LOSS: return -2;
+
+        // count cursed wins and blessed losses as draws
         case TB_CURSED_WIN:
         case TB_BLESSED_LOSS:
         case TB_DRAW: return 0;
@@ -71,8 +74,7 @@ namespace Saherator::Tablebase
         default: return false;
         }
 
-        if (board.stm == BLACK && promotionPiece >= 0)
-            promotionPiece += 6;
+        if (board.stm == BLACK && promotionPiece >= 0) promotionPiece += 6;
 
         MoveGen::MoveList legalMoves;
         Attacks::generate_legal_fast(board, legalMoves);
@@ -81,12 +83,9 @@ namespace Saherator::Tablebase
             const Move candidate = legalMoves.moves[i];
             const bool isPromotion = (move_flags(candidate) & MF_PROMO) != 0;
 
-            if (move_from(candidate) != from || move_to(candidate) != to)
-                continue;
-            if (isPromotion != (promotion != TB_PROMOTES_NONE))
-                continue;
-            if (isPromotion && move_piece(candidate) != promotionPiece)
-                continue;
+            if (move_from(candidate) != from || move_to(candidate) != to) continue;
+            if (isPromotion != (promotion != TB_PROMOTES_NONE)) continue;
+            if (isPromotion && move_piece(candidate) != promotionPiece) continue;
 
             move = candidate;
             return true;
@@ -169,4 +168,5 @@ namespace Saherator::Tablebase
 
         return RootStatus::MoveFound;
     }
+
 } // namespace Saherator::Tablebase

@@ -1,22 +1,36 @@
 #pragma once
 #include <cstdint>
-#include <cstddef>
-#include <random>
+#include <charconv>
 #include <string>
+#include <string_view>
+#include <system_error>
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
+
+// Contains utility structures, definitions and functions.
 
 namespace Saherator
 {
-    // Contains utility structures, definitions and functions.
-
-    using U64 = uint64_t;
-    using U32 = uint32_t;
-    using U16 = uint16_t;
-    using U8 = uint8_t;
-    using S64 = int64_t;
-    using S32 = int32_t;
-    using S16 = int16_t;
-    using S8 = int8_t;
+    using U64 = std::uint64_t;
+    using U32 = std::uint32_t;
+    using U16 = std::uint16_t;
+    using U8 = std::uint8_t;
+    using S64 = std::int64_t;
+    using S32 = std::int32_t;
+    using S16 = std::int16_t;
+    using S8 = std::int8_t;
     using Move = U32;
+
+    template<typename T>
+    inline bool parse_integer(std::string_view token, T &value)
+    {
+        if (token.empty()) return false;
+
+        const char *end = token.data() + token.size();
+        const auto result = std::from_chars(token.data(), end, value);
+        return result.ec == std::errc{} && result.ptr == end;
+    }
 
     enum Color : int
     {
@@ -52,18 +66,21 @@ namespace Saherator
     constexpr U64 RANK_8 = RANK_1 << (8 * 7);
 
     // castling bits
+
     constexpr U8 CASTLE_WK = 1;
     constexpr U8 CASTLE_WQ = 2;
     constexpr U8 CASTLE_BK = 4;
     constexpr U8 CASTLE_BQ = 8;
 
-    // flags bits
+    // flag bits
+
     constexpr unsigned FLAGS_MASK = 0x1F;   // 5 bits
     constexpr unsigned PIECE_MASK = 0xF;    // 4 bits for piece index (0..11)
     constexpr unsigned SQ_MASK = 0x3F;      // 6 bits for squares (0..63)
     constexpr unsigned CAP_NONE = 0xF;      // encoded "no capture" value (4 bits)
 
-    // Move flags bitmask (in 20..24)
+    // move flags bitmask (in 20..24)
+
     constexpr U32 MF_CAPTURE = 1 << 0;
     constexpr U32 MF_EP = 1 << 1;
     constexpr U32 MF_CASTLE = 1 << 2;
@@ -73,28 +90,28 @@ namespace Saherator
     // pack move:
     // from(0..5) | to(6..11) | piece(12..15) | captured(16..19) | flags(20..24)
     // in case of pawn promotion, the piece bits represent the promotion target,
-    // while the pawn move is implicit.
-    constexpr inline U32 encode_move(int from, int to, int piece, int captured, U32 flags)
+    // while the pawn move is implicit
+    constexpr Move encode_move(int from, int to, int piece, int captured, U32 flags)
     {
-        U32 f = (U32)(from & SQ_MASK);
-        U32 t = (U32)(to & SQ_MASK) << 6;
-        U32 p = (U32)(piece & PIECE_MASK) << 12;
-        U32 cap = (U32)(((captured == (int)EMPTY) ? CAP_NONE : (captured & PIECE_MASK)) << 16);
-        U32 fl = (U32)((flags & FLAGS_MASK) << 20);
+        const U32 f = from & SQ_MASK;
+        const U32 t = (to & SQ_MASK) << 6;
+        const U32 p = (piece & PIECE_MASK) << 12;
+        const U32 cap = (captured == EMPTY ? CAP_NONE : captured & PIECE_MASK) << 16;
+        const U32 fl = (flags & FLAGS_MASK) << 20;
         return f | t | p | cap | fl;
     }
 
-    constexpr inline int move_from(U32 m) { return (int)(m & SQ_MASK); }
-    constexpr inline int move_to(U32 m) { return (int)((m >> 6) & SQ_MASK); }
-    constexpr inline int move_piece(U32 m) { return (int)((m >> 12) & PIECE_MASK); }
-    constexpr inline int move_captured(U32 m)
+    constexpr int move_from(Move m) { return m & SQ_MASK; }
+    constexpr int move_to(Move m) { return (m >> 6) & SQ_MASK; }
+    constexpr int move_piece(Move m) { return (m >> 12) & PIECE_MASK; }
+    constexpr int move_captured(Move m)
     {
-        int c = (int)((m >> 16) & PIECE_MASK);
-        return (c == (int)CAP_NONE) ? EMPTY : c;
+        const int captured = (m >> 16) & PIECE_MASK;
+        return captured == CAP_NONE ? EMPTY : captured;
     }
-    constexpr inline int move_flags(U32 m) { return (int)((m >> 20) & FLAGS_MASK); }
+    constexpr int move_flags(Move m) { return (m >> 20) & FLAGS_MASK; }
 
-    // UCI coordinate notation, including the promotion suffix and null move.
+    // UCI coordinate notation, including the promotion suffix and null move
     inline std::string move_to_string(Move move)
     {
         if (!move) return "0000";
@@ -129,7 +146,7 @@ namespace Saherator
 #ifdef _MSC_VER
         unsigned long idx;
         _BitScanForward64(&idx, bb);
-        return (int)idx;
+        return static_cast<int>(idx);
 #else
         return __builtin_ctzll(bb);
 #endif
@@ -145,7 +162,7 @@ namespace Saherator
     [[nodiscard]] inline int bit_count(U64 bb)
     {
 #ifdef _MSC_VER
-        return (int)__popcnt64(bb);
+        return static_cast<int>(__popcnt64(bb));
 #else
         return __builtin_popcountll(bb);
 #endif
@@ -156,9 +173,10 @@ namespace Saherator
 #ifdef _MSC_VER
         unsigned long idx;
         _BitScanReverse64(&idx, bb);
-        return (int)idx;
+        return static_cast<int>(idx);
 #else
         return 63 ^ __builtin_clzll(bb);
 #endif
     }
+
 } // namespace Saherator

@@ -4,12 +4,11 @@
 
 namespace Saherator::SEE
 {
-    // Fixed exchange values, independent of the tapered positional evaluation.
+    // fixed exchange values, independent of the game phase
     static constexpr int value[] = {100, 320, 330, 500, 900, 0};
 
-    // "remaining" contains the original pieces still on their original squares.
-    // The target occupant is tracked separately, so captured pieces cannot
-    // reappear as attackers when a line opens.
+    // remaining tracks pieces still on their original squares
+    // track the target occupant separately so captured pieces cannot attack again
     static int least_attacker(const Board &board, int target, Color side, U64 remaining)
     {
         const U64 attackers = Attacks::attackers_to(board, target, remaining, side) & remaining;
@@ -25,7 +24,8 @@ namespace Saherator::SEE
                 const int from = pop_lsb(candidates);
                 const U64 after = remaining ^ (1ULL << from);
                 const int kingAfter = type == W_K ? target : king;
-                // Recheck pins and king captures with the new blockers.
+
+                // check for pins and illegal king captures with the updated occupancy
                 if (!(Attacks::attackers_to(board, kingAfter, after | (1ULL << target),
                                             opposite(side)) & after))
                     return from;
@@ -34,8 +34,8 @@ namespace Saherator::SEE
         return -1;
     }
 
-    // At each step the opponent may stop or take the piece on target.
-    // In threshold mode the result is a bound sufficient for the caller.
+    // each side can recapture or stop the exchange
+    // the threshold test only needs a bound
     template<bool thresholdOnly>
     static int exchange(const Board &board, int target, Color next, U64 remaining,
                         int occupant, int gain, int threshold)
@@ -46,7 +46,8 @@ namespace Saherator::SEE
         if constexpr (thresholdOnly)
         {
             if (gain < threshold) return gain;
-            // Even an unanswered recapture cannot bring us below threshold.
+
+            // gain stays above or at the threshold even after a recapture
             if (!promotionRank && gain - value[occupant] >= threshold)
                 return gain - value[occupant];
         }
@@ -62,7 +63,7 @@ namespace Saherator::SEE
             replyGain += value[W_Q] - value[W_P];
         }
 
-        // gain - reply >= threshold iff reply < gain - threshold + 1.
+        // gain - reply >= threshold iff reply < gain - threshold + 1
         const int reply = exchange<thresholdOnly>(board, target, opposite(next),
             remaining ^ (1ULL << from), attacker, replyGain,
             thresholdOnly ? gain - threshold + 1 : 0);
@@ -97,4 +98,5 @@ namespace Saherator::SEE
     {
         return evaluate<true>(board, move, threshold) >= threshold;
     }
+
 } // namespace Saherator::SEE

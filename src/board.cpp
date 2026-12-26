@@ -1,22 +1,24 @@
 #include "board.h"
 #include "attacks.h"
+#include <algorithm>
 #include <iostream>
+#include <iterator>
 #include <cstring>
 #include <sstream>
 
 namespace Saherator
 {
-    // zobrist keys
+    // Zobrist keys
+
     U64 zobPiece[12][64];
     U64 zobEp[64];
     U64 zobCastling[16];
     U64 zobSide;
 
-    inline static void init_zobrist()
+    static inline void init_zobrist()
     {
         static bool initialized = false;
-        if (initialized)
-            return;
+        if (initialized) return;
         initialized = true;
 
         for (int p = 0; p < 12; ++p)
@@ -34,7 +36,7 @@ namespace Saherator
         zobSide = rand64();
     }
 
-    // Keep the FEN/Polyglot target intact. Only legal captures affect repetition.
+    // keep the FEN/Polyglot target intact; only legal captures affect repetition
     static U64 ep_hash(const Board &board)
     {
         if (board.ep < 0) return 0;
@@ -47,11 +49,11 @@ namespace Saherator
         return 0;
     }
 
-    inline static U64 compute_zobrist(const Board &board)
+    static inline U64 compute_zobrist(const Board &board)
     {
         U64 hash = 0ULL;
 
-        // Pieces on squares
+        // pieces on squares
         for (int p = 0; p < 12; ++p)
         {
             U64 bb = board.pieces[p];
@@ -62,13 +64,13 @@ namespace Saherator
             }
         }
 
-        // Castling rights
+        // castling rights
         hash ^= zobCastling[board.castling];
 
-        // En-passant square
+        // en-passant square
         hash ^= ep_hash(board);
 
-        // Side to move
+        // side to move
         if (board.stm == BLACK)
         {
             hash ^= zobSide;
@@ -78,25 +80,17 @@ namespace Saherator
     }
 
     // helpers
+
     static inline int file_char_to_idx(char f)
     {
-        if (f < 'a' || f > 'h')
-            return -1;
+        if (f < 'a' || f > 'h') return -1;
         return f - 'a';
     }
+
     static inline int rank_char_to_idx(char r)
     {
-        if (r < '1' || r > '8')
-            return -1;
+        if (r < '1' || r > '8') return -1;
         return r - '1';
-    }
-    static inline int sq_from_coords(char filec, char rankc)
-    {
-        int f = file_char_to_idx(filec);
-        int r = rank_char_to_idx(rankc);
-        if (f < 0 || r < 0)
-            return -1;
-        return r * 8 + f;
     }
 
     // map piece char to Piece enum
@@ -166,144 +160,118 @@ namespace Saherator
         occ[BOTH] = occ[WHITE] | occ[BLACK];
     }
 
-    bool Board::init_from_fen(const char *fen_cstr)
+    bool Board::init_from_fen(const char *fen)
     {
-        if (!fen_cstr) return false;
+        if (!fen) return false;
 
+        Board next;
+        if (!next.load_fen(fen)) return false;
+        *this = next;
+        return true;
+    }
+
+    bool Board::load_fen(const char *fen)
+    {
         init_zobrist();
 
-        reset();
-        std::string fen(fen_cstr);
         std::istringstream ss(fen);
-        std::string fields[6];
+        std::string placement, side, rights, target, half, full, extra;
+        if (!(ss >> placement >> side >> rights >> target)) return false;
 
-        // read up to 6 fields; missing ones stay empty
-        for (int i = 0; i < 6 && ss; ++i)
-        {
-            ss >> fields[i];
-        }
+        // the move counters are optional
+        if (ss >> half && !parse_integer(half, halfmove)) return false;
+        if (ss >> full && (!parse_integer(full, fullmove) || fullmove == 0)) return false;
+        if (ss >> extra) return false;
 
-        const std::string &piece_placement = fields[0];
-        const std::string &stm_field = fields[1];
-        const std::string &cast_field = fields[2];
-        const std::string &ep_field = fields[3];
-        const std::string &half_field = fields[4];
-        const std::string &full_field = fields[5];
-
-        // piece placement
+        // each rank must describe exactly eight squares
         int rank = 7;
         int file = 0;
-        for (char c : piece_placement)
+        bool digit = false;
+        for (char c : placement)
         {
             if (c == '/')
             {
-                rank--;
+                if (file != 8 || rank == 0) return false;
+                --rank;
                 file = 0;
+                digit = false;
                 continue;
             }
-            if (isdigit((unsigned char)c))
+            if (c >= '1' && c <= '8')
             {
                 file += c - '0';
+                if (digit || file > 8) return false;
+                digit = true;
                 continue;
             }
-            if (file > 7 || rank < 0)
-                return false;
 
-            int sq = rank * 8 + file;
-            int p = piece_from_char(c);
-            if (p < 0)
-                return false;
-
-            set_bit(pieces[p], sq);
-            piece_at[sq] = (U8)p;
-            file++;
+            const int piece = piece_from_char(c);
+            if (piece < 0 || file >= 8) return false;
+            const int sq = rank * 8 + file;
+            set_bit(pieces[piece], sq);
+            piece_at[sq] = static_cast<U8>(piece);
+            ++file;
+            digit = false;
         }
-
-        // side to move
-        if (stm_field == "w")
-            stm = WHITE;
-        else if (stm_field == "b")
-            stm = BLACK;
-        else
-            return false;
-
-        // castling rights
-        castling = 0;
-        if (cast_field != "-")
-        {
-            for (char c : cast_field)
-            {
-                switch (c)
-                {
-                case 'K':
-                    castling |= CASTLE_WK;
-                    break;
-                case 'Q':
-                    castling |= CASTLE_WQ;
-                    break;
-                case 'k':
-                    castling |= CASTLE_BK;
-                    break;
-                case 'q':
-                    castling |= CASTLE_BQ;
-                    break;
-                default:
-                    return false;
-                }
-            }
-        }
-
-        // en-passant
-        if (ep_field == "-" || ep_field.empty())
-            ep = -1;
-        else
-        {
-            if (ep_field.size() != 2)
-                return false;
-            int f = file_char_to_idx(ep_field[0]);
-            int r = rank_char_to_idx(ep_field[1]);
-            if (f < 0 || r < 0)
-                return false;
-            ep = (S8)(r * 8 + f);
-        }
-
-        if (ep != -1)
-        {
-            const bool whitePushed = (ep / 8 == 2);
-            const int pawnSq = whitePushed ? ep + 8 : ep - 8;
-            const int file = pawnSq & 7;
-            U64 adjacent = 0ULL;
-            if (file > 0) adjacent |= 1ULL << (pawnSq - 1);
-            if (file < 7) adjacent |= 1ULL << (pawnSq + 1);
-
-            if (!(adjacent & pieces[whitePushed ? B_P : W_P])) ep = -1;
-        }
-
-        // halfmove
-        if (half_field.empty())
-            halfmove = 0;
-        else
-        {
-            char *endptr = nullptr;
-            long hm = std::strtol(half_field.c_str(), &endptr, 10);
-            if (endptr == half_field.c_str() || hm < 0 || hm > 255)
-                return false;
-            halfmove = (U8)hm;
-        }
-
-        // fullmove
-        if (full_field.empty())
-            fullmove = 1;
-        else
-        {
-            char *endptr = nullptr;
-            long fm = std::strtol(full_field.c_str(), &endptr, 10);
-            if (endptr == full_field.c_str() || fm < 1 || fm > 65535)
-                return false;
-            fullmove = (U16)fm;
-        }
+        if (rank != 0 || file != 8) return false;
 
         update_occupancies();
+        if (bit_count(pieces[W_K]) != 1 || bit_count(pieces[B_K]) != 1) return false;
+        if (bit_count(occ[WHITE]) > 16 || bit_count(occ[BLACK]) > 16) return false;
+        if (bit_count(pieces[W_P]) > 8 || bit_count(pieces[B_P]) > 8) return false;
+        if ((pieces[W_P] | pieces[B_P]) & (RANK_1 | RANK_8)) return false;
+
+        if (side == "w") stm = WHITE;
+        else if (side == "b") stm = BLACK;
+        else return false;
+
+        // castling requires both pieces on their starting squares
+        if (rights != "-")
+        {
+            for (char c : rights)
+            {
+                U8 flag;
+                switch (c)
+                {
+                case 'K': flag = CASTLE_WK; break;
+                case 'Q': flag = CASTLE_WQ; break;
+                case 'k': flag = CASTLE_BK; break;
+                case 'q': flag = CASTLE_BQ; break;
+                default: return false;
+                }
+                if (castling & flag) return false;
+                castling |= flag;
+            }
+
+            if ((castling & (CASTLE_WK | CASTLE_WQ)) && piece_at[4] != W_K) return false;
+            if ((castling & (CASTLE_BK | CASTLE_BQ)) && piece_at[60] != B_K) return false;
+            if ((castling & CASTLE_WK) && piece_at[7] != W_R) return false;
+            if ((castling & CASTLE_WQ) && piece_at[0] != W_R) return false;
+            if ((castling & CASTLE_BK) && piece_at[63] != B_R) return false;
+            if ((castling & CASTLE_BQ) && piece_at[56] != B_R) return false;
+        }
+
+        if (target != "-")
+        {
+            if (target.size() != 2) return false;
+            const int epFile = file_char_to_idx(target[0]);
+            const int epRank = rank_char_to_idx(target[1]);
+            const bool whitePushed = stm == BLACK;
+            if (epFile < 0 || epRank != (whitePushed ? 2 : 5)) return false;
+
+            const int sq = epRank * 8 + epFile;
+            const int step = whitePushed ? 8 : -8;
+            if (piece_at[sq] != EMPTY || piece_at[sq - step] != EMPTY ||
+                piece_at[sq + step] != (whitePushed ? W_P : B_P)) return false;
+
+            // only keep the target if an adjacent pawn could capture
+            const int pawnSq = sq + step;
+            U64 adjacent = 0;
+            if (epFile > 0) set_bit(adjacent, pawnSq - 1);
+            if (epFile < 7) set_bit(adjacent, pawnSq + 1);
+            if (adjacent & pieces[whitePushed ? B_P : W_P]) ep = static_cast<S8>(sq);
+        }
+
         zobrist = compute_zobrist(*this);
         return true;
     }
@@ -320,10 +288,7 @@ namespace Saherator
             {
                 int sq = rank * 8 + file;
                 U8 p = piece_at[sq];
-                if (p == EMPTY)
-                {
-                    ++empties;
-                }
+                if (p == EMPTY) ++empties;
                 else
                 {
                     if (empties)
@@ -337,10 +302,8 @@ namespace Saherator
                     out.push_back(pieceChars[p]);
                 }
             }
-            if (empties)
-                out += char('0' + empties);
-            if (rank)
-                out.push_back('/');
+            if (empties) out += char('0' + empties);
+            if (rank) out.push_back('/');
         }
 
         // side to move
@@ -370,13 +333,11 @@ namespace Saherator
             out.push_back('q');
             any = true;
         }
-        if (!any)
-            out.push_back('-');
+        if (!any) out.push_back('-');
 
         // en-passant
         out += ' ';
-        if (ep == -1)
-            out += '-';
+        if (ep == -1) out += '-';
         else
         {
             int f = ep % 8;
@@ -387,9 +348,9 @@ namespace Saherator
 
         // halfmove & fullmove
         out += ' ';
-        out += std::to_string((int)halfmove);
+        out += std::to_string(halfmove);
         out += ' ';
-        out += std::to_string((int)fullmove);
+        out += std::to_string(fullmove);
 
         return out;
     }
@@ -416,36 +377,33 @@ namespace Saherator
         std::cout << "  a b c d e f g h\n";
     }
 
-    void Board::make_move(U32 mv)
+    void Board::make_move(Move mv)
     {
-        int from = move_from(mv);
-        int to = move_to(mv);
-        int piece = move_piece(mv);
-        int captured = move_captured(mv);
-        U32 flags = move_flags(mv);
+        const int from = move_from(mv);
+        const int to = move_to(mv);
+        const int piece = move_piece(mv);
+        const int captured = move_captured(mv);
+        const U32 flags = move_flags(mv);
 
-        Color us = stm;
+        const Color us = stm;
 
         // save undo
         Undo u{};
         u.move = mv;
-        u.moved_piece = (flags & MF_PROMO) ? (us == WHITE ? W_P : B_P) : piece;
+        u.movedPiece = (flags & MF_PROMO) ? (us == WHITE ? W_P : B_P) : piece;
         u.captured = captured;
         u.castling = castling;
         u.ep = ep;
         u.halfmove = halfmove;
         u.zobrist = zobrist;
-        undo_stack[ply++] = u;
+        undoStack[ply++] = u;
 
         // halfmove clock
-        if (piece == W_P || piece == B_P || captured != EMPTY || (flags & MF_PROMO))
-            halfmove = 0;
-        else
-            halfmove++;
+        if (piece == W_P || piece == B_P || captured != EMPTY || (flags & MF_PROMO)) halfmove = 0;
+        else halfmove++;
 
         // fullmove increment
-        if (us == BLACK)
-            fullmove++;
+        if (us == BLACK) fullmove++;
 
         zobrist ^= ep_hash(*this);
 
@@ -461,7 +419,7 @@ namespace Saherator
         if (flags & MF_PROMO)
         {
             int pawn = (us == WHITE ? W_P : B_P);
-            int promo_piece = move_piece(mv);
+            int promoPiece = move_piece(mv);
 
             // remove pawn from source square
             clear_bit(pieces[pawn], from);
@@ -469,9 +427,9 @@ namespace Saherator
             zobrist ^= zobPiece[pawn][from];
 
             // place promoted piece on target square
-            set_bit(pieces[promo_piece], to);
-            piece_at[to] = promo_piece;
-            zobrist ^= zobPiece[promo_piece][to];
+            set_bit(pieces[promoPiece], to);
+            piece_at[to] = promoPiece;
+            zobrist ^= zobPiece[promoPiece][to];
         }
         else
         {
@@ -486,17 +444,16 @@ namespace Saherator
             zobrist ^= zobPiece[piece][to];
         }
 
-        // special moves
         // en passant
         if (flags & MF_EP)
         {
-            int ep_sq = (us == WHITE) ? to - 8 : to + 8;
-            if (ep_sq >= 0 && ep_sq < 64)
+            int epSq = (us == WHITE) ? to - 8 : to + 8;
+            if (epSq >= 0 && epSq < 64)
             {
-                int ep_captured = (us == WHITE) ? B_P : W_P;
-                clear_bit(pieces[ep_captured], ep_sq);
-                piece_at[ep_sq] = EMPTY;
-                zobrist ^= zobPiece[ep_captured][ep_sq];
+                int epCaptured = (us == WHITE) ? B_P : W_P;
+                clear_bit(pieces[epCaptured], epSq);
+                piece_at[epSq] = EMPTY;
+                zobrist ^= zobPiece[epCaptured][epSq];
             }
         }
 
@@ -577,7 +534,7 @@ namespace Saherator
         }
         zobrist ^= zobCastling[castling];
 
-        // Keep the target for adjacent pawns. ep_hash checks king safety.
+        // keep the target for adjacent pawns; ep_hash checks king safety
         ep = -1;
         if (flags & MF_PAWN2)
         {
@@ -602,10 +559,10 @@ namespace Saherator
     {
         if (ply == 0) return;
 
-        Undo &u = undo_stack[--ply];
-        U32 mv = u.move;
+        Undo &u = undoStack[--ply];
+        const Move mv = u.move;
 
-        // stm is currently the side that did NOT make the move being undone
+        // stm still points to the opponent
         const Color opponent = stm;
 
         // restore meta
@@ -613,23 +570,23 @@ namespace Saherator
         ep = u.ep;
         halfmove = u.halfmove;
         zobrist = u.zobrist;
-        stm = opposite(stm);    // stm is now the side that made the move
+        stm = opposite(stm);    // restore the side that made the move
 
         if (stm == BLACK) fullmove--;
 
-        int from = move_from(mv);
-        int to = move_to(mv);
-        int piece = move_piece(mv);
-        int captured = move_captured(mv);
-        U32 flags = move_flags(mv);
+        const int from = move_from(mv);
+        const int to = move_to(mv);
+        const int piece = move_piece(mv);
+        const int captured = move_captured(mv);
+        const U32 flags = move_flags(mv);
 
         // undo promotion
         if (flags & MF_PROMO)
         {
-            int promo_piece = piece;    // encoded piece is promoted piece
-            int pawn = u.moved_piece;   // original moving piece was pawn
+            int promoPiece = piece;    // promoted piece
+            int pawn = u.movedPiece;   // original pawn
 
-            clear_bit(pieces[promo_piece], to);
+            clear_bit(pieces[promoPiece], to);
             piece_at[to] = EMPTY;
 
             set_bit(pieces[pawn], from);
@@ -638,10 +595,10 @@ namespace Saherator
         else
         {
             // normal move back
-            clear_bit(pieces[u.moved_piece], to);
-            set_bit(pieces[u.moved_piece], from);
+            clear_bit(pieces[u.movedPiece], to);
+            set_bit(pieces[u.movedPiece], from);
 
-            piece_at[from] = u.moved_piece;
+            piece_at[from] = u.movedPiece;
             piece_at[to] = EMPTY;
         }
 
@@ -649,12 +606,12 @@ namespace Saherator
         if (captured != EMPTY)
         {
             // for en passant the captured pawn sits behind the target square
-            int cap_sq = (flags & MF_EP)
+            int capSq = (flags & MF_EP)
                              ? ((opponent == WHITE) ? to + 8 : to - 8)
                              : to;
 
-            set_bit(pieces[captured], cap_sq);
-            piece_at[cap_sq] = captured;
+            set_bit(pieces[captured], capSq);
+            piece_at[capSq] = captured;
         }
 
         // undo rook movement in castling
@@ -697,10 +654,10 @@ namespace Saherator
 
     void Board::make_null_move()
     {
-        Undo &u = undo_stack[ply++];
+        Undo &u = undoStack[ply++];
 
         u.move = 0;
-        u.moved_piece = EMPTY;
+        u.movedPiece = EMPTY;
         u.captured = EMPTY;
         u.castling = castling;
         u.ep = ep;
@@ -723,7 +680,7 @@ namespace Saherator
 
     void Board::unmake_null_move()
     {
-        Undo &u = undo_stack[--ply];
+        Undo &u = undoStack[--ply];
 
         zobrist = u.zobrist;
         castling = u.castling;
@@ -734,4 +691,5 @@ namespace Saherator
 
         if (stm == BLACK) fullmove--;
     }
+
 } // namespace Saherator

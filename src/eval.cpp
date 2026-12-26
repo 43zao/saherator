@@ -4,11 +4,11 @@
 
 namespace Saherator::Eval
 {
-    //-----------------------------------------
+    // =========================================
     // TUNED PIECE-SQUARE TABLES (a1 = 0)
-    //-----------------------------------------
+    // =========================================
 
-    const int mg_pawn_table[64] = {
+    static constexpr int mgPawnTable[64] = {
         0, 0, 0, 0, 0, 0, 0, 0,
         -27, -24, -25, -21, -24, 5, 17, -27,
         -24, -25, -21, -21, -17, -15, 10, -22,
@@ -19,7 +19,7 @@ namespace Saherator::Eval
         0, 0, 0, 0, 0, 0, 0, 0
     };
 
-    const int eg_pawn_table[64] = {
+    static constexpr int egPawnTable[64] = {
         0, 0, 0, 0, 0, 0, 0, 0,
         30, 23, 10, 4, 14, 17, 6, 15,
         24, 15, 9, 14, 10, 11, 1, 4,
@@ -30,7 +30,7 @@ namespace Saherator::Eval
         0, 0, 0, 0, 0, 0, 0, 0
     };
 
-    const int mg_knight_table[64] = {
+    static constexpr int mgKnightTable[64] = {
         -86, -13, -35, -17, -3, 7, -17, -15,
         -18, -17, -2, 13, 13, 20, -19, 15,
         -14, 0, 6, 13, 33, 13, 25, -3,
@@ -41,7 +41,7 @@ namespace Saherator::Eval
         -157, -86, -9, -26, 66, -90, -11, -105
     };
 
-    const int eg_knight_table[64] = {
+    static constexpr int egKnightTable[64] = {
         -35, -36, -15, -12, -16, -14, -40, -54,
         -31, -5, -6, -9, -12, -12, -2, -52,
         -5, -7, -6, 10, 8, -9, -18, -33,
@@ -52,7 +52,7 @@ namespace Saherator::Eval
         -44, -22, 17, 8, -1, -13, -48, -91
     };
 
-    const int mg_bishop_table[64] = {
+    static constexpr int mgBishopTable[64] = {
         -42, 8, -11, -13, -12, -12, -23, -28,
         6, 3, 21, -5, 5, 22, 25, 12,
         -16, 8, 9, 6, 4, 13, 18, 15,
@@ -63,7 +63,7 @@ namespace Saherator::Eval
         -22, 0, -69, -51, -21, -51, 3, 8
     };
 
-    const int eg_bishop_table[64] = {
+    static constexpr int egBishopTable[64] = {
         -29, -24, -18, -9, -12, -11, -22, -2,
         -22, -24, -19, -4, -1, -13, -14, -44,
         0, -3, 9, 3, 20, 2, -14, -15,
@@ -74,7 +74,7 @@ namespace Saherator::Eval
         5, -6, 15, 20, 6, 19, -11, -4
     };
 
-    const int mg_rook_table[64] = {
+    static constexpr int mgRookTable[64] = {
         4, 11, 11, 15, 20, 12, -9, 8,
         -14, 7, -9, -4, 4, 9, 3, -54,
         -25, -15, -5, -10, 4, 3, 12, -7,
@@ -85,7 +85,7 @@ namespace Saherator::Eval
         50, 44, 43, 45, 62, 18, 44, 65
     };
 
-    const int eg_rook_table[64] = {
+    static constexpr int egRookTable[64] = {
         6, 8, 13, 15, 3, 7, 6, -26,
         -4, 7, 20, 20, 7, 1, -2, -5,
         16, 20, 23, 21, 14, 8, 5, -5,
@@ -96,7 +96,7 @@ namespace Saherator::Eval
         15, 32, 29, 35, 26, 36, 41, 32
     };
 
-    const int mg_queen_table[64] = {
+    static constexpr int mgQueenTable[64] = {
         8, -1, 7, 12, 6, -22, -49, -55,
         -24, 6, 15, 14, 16, 20, 2, -9,
         3, 7, 4, 0, -1, 0, 4, -12,
@@ -107,7 +107,7 @@ namespace Saherator::Eval
         -5, 7, 20, 4, 46, 49, 44, 54
     };
 
-    const int eg_queen_table[64] = {
+    static constexpr int egQueenTable[64] = {
         -39, -17, -28, -29, -23, -22, -25, -43,
         -27, -22, -27, -22, -9, -27, -32, -37,
         -5, -10, 9, 2, 16, 20, 5, 6,
@@ -118,7 +118,7 @@ namespace Saherator::Eval
         6, 22, 24, 24, 18, 18, 15, 15
     };
 
-    const int mg_king_table[64] = {
+    static constexpr int mgKingTable[64] = {
         -21, 21, 6, -64, 8, -42, 25, 0,
         0, 9, -26, -54, -17, -21, 12, -1,
         -21, 0, -17, -35, -39, -35, -19, -31,
@@ -129,7 +129,7 @@ namespace Saherator::Eval
         -62, 26, 16, -8, -51, -27, 2, 10
     };
 
-    const int eg_king_table[64] = {
+    static constexpr int egKingTable[64] = {
         -41, -47, -31, -22, -51, -23, -48, -65,
         -27, -18, -7, 2, -8, -7, -19, -38,
         -25, -11, 8, 13, 13, 8, -3, -20,
@@ -153,7 +153,8 @@ namespace Saherator::Eval
 
     static constexpr int kingAttackWeight[6] = {1, 2, 2, 3, 5, 0};
 
-    // Positional weights for the middlegame and endgame.
+    // middlegame and endgame weights
+
     static constexpr int doubledMg = 12, doubledEg = 18;
     static constexpr int isolatedMg = 13, isolatedEg = 9;
     static constexpr int connectedMg = 13, connectedEg = 9;
@@ -170,31 +171,32 @@ namespace Saherator::Eval
     static constexpr int dangerPerAttacker = 3, dangerCap = 120;
     static constexpr int tempo = 2;
 
-    static const int *mgPestoTable[6] = {
-        mg_pawn_table,
-        mg_knight_table,
-        mg_bishop_table,
-        mg_rook_table,
-        mg_queen_table,
-        mg_king_table};
+    static constexpr const int *mgPestoTable[6] = {
+        mgPawnTable,
+        mgKnightTable,
+        mgBishopTable,
+        mgRookTable,
+        mgQueenTable,
+        mgKingTable
+    };
 
-    static const int *egPestoTable[6] = {
-        eg_pawn_table,
-        eg_knight_table,
-        eg_bishop_table,
-        eg_rook_table,
-        eg_queen_table,
-        eg_king_table};
+    static constexpr const int *egPestoTable[6] = {
+        egPawnTable,
+        egKnightTable,
+        egBishopTable,
+        egRookTable,
+        egQueenTable,
+        egKingTable
+    };
 
     int mgTable[12][64];
     int egTable[12][64];
 
-    //-----------------------------------------
+    // =========================================
     // POSITIONAL DATA / ATTACK TABLES
-    //-----------------------------------------
+    // =========================================
 
-    // Phase increment by piece type: pawn, knight, bishop, rook, queen, king.
-    // Use the type index, not the full piece ID.
+    // phase increments by piece type (pawn, knight, bishop, rook, queen, king)
     static constexpr int gamePhaseInc[6] = {0, 1, 1, 2, 4, 0};
 
     static constexpr int MAX_PHASE = 24;
@@ -248,8 +250,7 @@ namespace Saherator::Eval
         SideInfo info;
         const int offset = color == WHITE ? 0 : 6;
 
-        // The king's individual attack map is not consumed by any evaluation
-        // term here, so skip it and avoid an unnecessary table lookup.
+        // skip the king; its attack map is unused
         for (int type = 0; type < 5; ++type)
         {
             U64 pieces = board.pieces[offset + type];
@@ -266,9 +267,9 @@ namespace Saherator::Eval
         return info;
     }
 
-    //-----------------------------------------
+    // =========================================
     // PAWN STRUCTURE
-    //-----------------------------------------
+    // =========================================
 
     inline bool has_neighbor_pawns(U64 pawns, int file)
     {
@@ -329,37 +330,34 @@ namespace Saherator::Eval
                 const int relativeRank = color == WHITE ? rank : 7 - rank;
                 const U64 bit = square_bb(sq);
 
-                // Connected pawns: a pawn defended by another friendly pawn.
+                // pawn defended by another friendly pawn
                 if (info[color].pawnAttacks & bit)
                 {
                     mg += sign * connectedMg;
                     eg += sign * connectedEg;
                 }
 
-                // Phalanx: adjacent friendly pawn on the same rank.
+                // phalanx - friendly pawn on an adjacent file and the same rank
                 if (is_phalanx_pawn(pawns, sq))
                 {
                     mg += sign * phalanxMg;
                     eg += sign * phalanxEg;
                 }
 
-                // Passed pawn: no enemy pawn on its file
-                // or either adjacent file in front of it.
+                // no enemy pawns ahead on this file or either adjacent file
                 if (!(enemyPawns & passedMask[color][sq]))
                 {
                     mg += sign * passedMg[relativeRank];
                     eg += sign * passedEg[relativeRank];
 
-                    // A supported passer is more difficult to stop.
+                    // supported passer
                     if (info[color].pawnAttacks & bit)
                     {
                         mg += sign * supportedPasserMg;
                         eg += sign * supportedPasserEg;
                     }
 
-                    // Reward a clear route to promotion. passedMask already
-                    // contains every forward square on this file, so reuse it
-                    // instead of rebuilding the same ray for every passer.
+                    // restrict passedMask to the pawn's file to check for a clear path
                     const U64 frontFile = passedMask[color][sq] & file_mask(file);
                     if (!(frontFile & occupied))
                     {
@@ -367,7 +365,7 @@ namespace Saherator::Eval
                         eg += sign * clearPathEg;
                     }
 
-                    // A passer blockaded by an enemy piece is much less dangerous.
+                    // reduce the bonus if an enemy piece blocks the passer
                     const int stopSq = color == WHITE ? sq + 8 : sq - 8;
                     if (stopSq >= 0 && stopSq < 64 &&
                         (board.occ[enemy] & square_bb(stopSq)))
@@ -380,9 +378,9 @@ namespace Saherator::Eval
         }
     }
 
-    //-----------------------------------------
+    // =========================================
     // PIECE ACTIVITY / OUTPOSTS
-    //-----------------------------------------
+    // =========================================
 
     inline void evaluate_piece_activity(const Board &board,
                                         const SideInfo info[2],
@@ -402,7 +400,8 @@ namespace Saherator::Eval
                 while (pieces)
                 {
                     const int sq = pop_lsb(pieces);
-                    // Safe mobility: squares attacked by enemy pawns do not count.
+
+                    // exclude squares attacked by enemy pawns from mobility
                     const int mobility = bit_count(info[color].attacks[sq] &
                                                    ~board.occ[color] &
                                                    ~info[enemy].pawnAttacks);
@@ -410,16 +409,14 @@ namespace Saherator::Eval
                     mg += sign * mobility * mobilityMg[type];
                     eg += sign * mobility * mobilityEg[type];
 
-                    // Knight and bishop outposts: advanced, pawn-protected, and
-                    // impossible to challenge by an enemy pawn now or later.
+                    // knight and bishop outposts
                     if (type == 1 || type == 2)
                     {
                         const int rank = sq >> 3;
                         const int relativeRank = color == WHITE ? rank : 7 - rank;
                         const bool supported = (info[color].pawnAttacks & square_bb(sq)) != 0;
-                        // passedMask holds every square ahead of the piece on its own
-                        // and both adjacent files. Enemy pawns on the adjacent files in
-                        // there can still advance and attack this square.
+
+                        // only enemy pawns on adjacent files can challenge the outpost
                         const bool pawnSafe =
                             !(enemyPawns & passedMask[color][sq] & ~file_mask(sq & 7));
                         if (relativeRank >= 3 && relativeRank <= 5 && supported && pawnSafe)
@@ -433,9 +430,9 @@ namespace Saherator::Eval
         }
     }
 
-    //-----------------------------------------
+    // =========================================
     // ROOKS / BISHOP PAIR
-    //-----------------------------------------
+    // =========================================
 
     inline void evaluate_rooks_and_bishops(const Board &board, int &mg, int &eg)
     {
@@ -486,8 +483,7 @@ namespace Saherator::Eval
         }
     }
 
-    // Each side has exactly one bishop, on opposite-coloured squares, and there
-    // are no knights, rooks or queens. Such endings are notoriously drawish.
+    // one bishop per side on opposite-coloured squares, no other pieces except kings and pawns
     inline bool is_opposite_bishop_ending(const Board &board)
     {
         static constexpr U64 DARK_SQUARES = 0xAA55AA55AA55AA55ULL;
@@ -502,8 +498,7 @@ namespace Saherator::Eval
         const U64 whiteBishops = board.pieces[W_B];
         const U64 blackBishops = board.pieces[B_B];
 
-        if (bit_count(whiteBishops) != 1 || bit_count(blackBishops) != 1)
-            return false;
+        if (bit_count(whiteBishops) != 1 || bit_count(blackBishops) != 1) return false;
 
         const bool whiteOnDark = (whiteBishops & DARK_SQUARES) != 0;
         const bool blackOnDark = (blackBishops & DARK_SQUARES) != 0;
@@ -511,9 +506,9 @@ namespace Saherator::Eval
         return whiteOnDark != blackOnDark;
     }
 
-    //-----------------------------------------
+    // =========================================
     // KING SHELTER AND KING DANGER
-    //-----------------------------------------
+    // =========================================
 
     inline U64 king_zone(int kingSq, Color color)
     {
@@ -522,7 +517,7 @@ namespace Saherator::Eval
         const int rank = kingSq >> 3;
         const int dir = color == WHITE ? 1 : -1;
 
-        // Extend the zone two ranks forward from the king, around its file.
+        // extend the king zone two ranks forward
         const int forwardRank = rank + 2 * dir;
         if (forwardRank >= 0 && forwardRank < 8)
         {
@@ -550,7 +545,7 @@ namespace Saherator::Eval
         int shelter = 0;
         const bool enemyHasQueen = board.pieces[enemy == WHITE ? W_Q : B_Q] != 0;
 
-        // Shelter matters most while queens remain on the board.
+        // only score pawn shelter if the opponent has a queen
         if (enemyHasQueen)
         {
             for (int df = -1; df <= 1; ++df)
@@ -600,12 +595,11 @@ namespace Saherator::Eval
         return shelter - danger;
     }
 
-    //-----------------------------------------
+    // =========================================
     // INIT
-    //-----------------------------------------
+    // =========================================
 
-    // MoveGen::init_movegen() must have run before evaluate(), because attack generation
-    // below deliberately reuses the engine's precomputed movegen tables.
+    // evaluate() requires the attack tables from MoveGen::init_movegen()
     void init_eval()
     {
         for (int sq = 0; sq < 64; ++sq)
@@ -626,8 +620,7 @@ namespace Saherator::Eval
             }
         }
 
-        // Piece-square tables use a1=0 indexing.
-        // White uses sq; Black uses sq^56.
+        // a1 = 0; mirror the ranks for black
         for (int type = 0; type < 6; ++type)
         {
             for (int sq = 0; sq < 64; ++sq)
@@ -640,9 +633,9 @@ namespace Saherator::Eval
         }
     }
 
-    //-----------------------------------------
+    // =========================================
     // MAIN EVAL
-    //-----------------------------------------
+    // =========================================
 
     int evaluate(const Board &board)
     {
@@ -652,7 +645,7 @@ namespace Saherator::Eval
 
         const U64 occupied = board.occ[BOTH];
 
-        // Material + piece-square tables + tapered game phase
+        // material, piece-square tables and game phase
         for (int piece = W_P; piece <= B_K; ++piece)
         {
             U64 pieces = board.pieces[piece];
@@ -681,18 +674,17 @@ namespace Saherator::Eval
         evaluate_piece_activity(board, info, mg, eg);
         evaluate_rooks_and_bishops(board, mg, eg);
 
-        // Discount the endgame component by 25% before tapering.
+        // reduce the endgame score by 25% for opposite-coloured bishops
         if (is_opposite_bishop_ending(board)) eg = eg * 3 / 4;
 
-        // King safety is a middlegame feature. The score combines pawn shelter
-        // with actual enemy attacks into the king zone, rather than Manhattan
-        // distance to arbitrary enemy pieces.
+        // king safety only affects the middlegame score
         mg += king_safety_score(board, info, WHITE);
         mg -= king_safety_score(board, info, BLACK);
 
-        // A small tempo bonus is useful in a side-to-move negamax evaluator.
+        // return the score from the side to move's perspective and add tempo
         const int score = (mg * phase + eg * (MAX_PHASE - phase)) / MAX_PHASE;
 
         return (board.stm == WHITE ? score : -score) + tempo;
     }
+
 } // namespace Saherator::Eval

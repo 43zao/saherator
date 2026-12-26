@@ -270,11 +270,10 @@ namespace Saherator::OpeningBook
         std::vector<std::filesystem::path> candidates;
         candidates.emplace_back(path);
 
-        // support launching from either the project root or a build folder.
+        // also try the parent directory when running from a build folder
         candidates.emplace_back(std::filesystem::path("..") / path);
 
-        // CMake passes an absolute __FILE__ path, so this fallback also
-        // works when a GUI starts the engine with an unrelated working dir.
+        // use the source path if the GUI starts the engine in another directory
         const std::filesystem::path sourcePath(__FILE__);
         if (sourcePath.is_absolute())
             candidates.emplace_back(sourcePath.parent_path().parent_path() / path);
@@ -327,8 +326,7 @@ namespace Saherator::OpeningBook
 
         if (from == to || promotion > 4) return false;
 
-        // Polyglot encodes castling as king-to-rook; this engine uses the
-        // conventional king destination (e1g1/e1c1/e8g8/e8c8).
+        // Polyglot encodes castling as king to rook; convert to the king's destination
         if (board.piece_at[from] == W_K && from == 4)
         {
             if (to == 7) to = 6;
@@ -349,12 +347,9 @@ namespace Saherator::OpeningBook
             const Move candidate = legalMoves.moves[i];
             const bool isPromotion = (move_flags(candidate) & MF_PROMO) != 0;
 
-            if (move_from(candidate) != from || move_to(candidate) != to)
-                continue;
-            if (isPromotion != (promotion != 0))
-                continue;
-            if (isPromotion && move_piece(candidate) != promotionPiece)
-                continue;
+            if (move_from(candidate) != from || move_to(candidate) != to) continue;
+            if (isPromotion != (promotion != 0)) continue;
+            if (isPromotion && move_piece(candidate) != promotionPiece) continue;
 
             engineMove = candidate;
             return true;
@@ -393,8 +388,8 @@ namespace Saherator::OpeningBook
     {
         U64 key = 0;
 
-        // polyglot orders each piece type as black then white.
-        // the engine's piece array orders colors in two six-piece blocks.
+        // Polyglot pairs black and white pieces by type
+        // the board groups pieces by color
         for (int piece = W_P; piece <= B_K; ++piece)
         {
             U64 pieces = board.pieces[piece];
@@ -412,8 +407,7 @@ namespace Saherator::OpeningBook
         if (board.castling & CASTLE_BK) key ^= PolyKeys[770];
         if (board.castling & CASTLE_BQ) key ^= PolyKeys[771];
 
-        // polyglot includes an en-passant file only if the side to move has
-        // an adjacent pawn, even when king safety prevents the capture.
+        // Polyglot counts an en passant file even if the adjacent pawn is pinned
         if (board.ep >= 0 && board.ep < 64)
         {
             const int epFile = board.ep % 8;
@@ -427,8 +421,7 @@ namespace Saherator::OpeningBook
                 for (int df : {-1, 1})
                 {
                     const int sourceFile = epFile + df;
-                    if (sourceFile < 0 || sourceFile > 7)
-                        continue;
+                    if (sourceFile < 0 || sourceFile > 7) continue;
 
                     const int sourceSquare = sourceRank * 8 + sourceFile;
                     if (board.piece_at[sourceSquare] == pawn)
@@ -439,14 +432,11 @@ namespace Saherator::OpeningBook
                 }
             }
 
-            if (capturable)
-                key ^= PolyKeys[772 + epFile];
+            if (capturable) key ^= PolyKeys[772 + epFile];
         }
 
-        // polyglot XORs this key when White is to move; Board::zobrist uses
-        // the opposite convention, so the engine hash cannot be reused.
-        if (board.stm == WHITE)
-            key ^= PolyKeys[780];
+        // Polyglot XORs the side key for white, Board::zobrist for black
+        if (board.stm == WHITE) key ^= PolyKeys[780];
 
         return key;
     }
@@ -470,14 +460,14 @@ namespace Saherator::OpeningBook
         {
             if (board.stm == WHITE && from == 4)
             {
-                if (to == 6) to = 7;            // white king side: e1h1
-                else if (to == 2) to = 0;       // white queen side: e1a1
+                if (to == 6) to = 7;            // white kingside: e1h1
+                else if (to == 2) to = 0;       // white queenside: e1a1
                 else return 0;
             }
             else if (board.stm == BLACK && from == 60)
             {
-                if (to == 62) to = 63;          // black king side: e8h8
-                else if (to == 58) to = 56;     // black queen side: e8a8
+                if (to == 62) to = 63;          // black kingside: e8h8
+                else if (to == 58) to = 56;     // black queenside: e8a8
                 else return 0;
             }
             else return 0;
@@ -550,4 +540,5 @@ namespace Saherator::OpeningBook
 
         return false;
     }
+
 } // namespace Saherator::OpeningBook

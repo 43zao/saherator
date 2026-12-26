@@ -2,17 +2,17 @@
 #include <chrono>
 #include <limits>
 #include <algorithm>
-#include <cstdint>
 
 namespace Saherator::TimeMan
 {
-    // Time management constants
+    // time management constants
+
     constexpr int MOVE_OVERHEAD_MS = 5;         // only applied to "go movetime"
     constexpr int HARD_TIME_MULTIPLIER = 3;     // hard limit = optimum * 3 (clock mode)
-    
+
     constexpr int STARTING_PHASE = 24;
 
-    // Standard material phase: N/B = 1, R = 2, Q = 4.
+    // material phase weights (N/B = 1, R = 2, Q = 4)
     static int get_material_phase(const Board &board)
     {
         int phase = 0;
@@ -31,8 +31,7 @@ namespace Saherator::TimeMan
         return std::min(phase, STARTING_PHASE);
     }
 
-    // A broad estimate, moves smoothly from roughly 40 moves
-    // in the initial position to 18 moves in a simplified endgame.
+    // estimate 40 moves at full material down to 18 in the endgame
     static int estimate_moves_remaining(const Board &board)
     {
         const int phase = get_material_phase(board);
@@ -41,7 +40,7 @@ namespace Saherator::TimeMan
 
     static int calculate_reserve(int remaining)
     {
-        // approximately 2.5% of the clock - protects against GUI/UCI overhead and timing variance
+        // reserve an additional 2.5% of the clock for UCI overhead and timing variance
         const int proportionalReserve = remaining / 40;
 
         return std::min(
@@ -57,10 +56,10 @@ namespace Saherator::TimeMan
 
     int allocate_time(const Board &board, const TimeControl &tc)
     {
-        // No clock information: depth/infinite search is controlled elsewhere.
-        if (tc.movetime <= 0 && tc.wtime <= 0 && tc.btime <= 0) return -1;
+        // no clock limit for depth or infinite search
+        if (tc.movetime <= 0 && tc.wtime < 0 && tc.btime < 0) return -1;
 
-        // An explicit movetime is a hard user request. Do not modify it.
+        // use the requested movetime before accounting for overhead
         if (tc.movetime > 0) return tc.movetime;
 
         const int remaining = get_remaining_time(board, tc);
@@ -68,8 +67,7 @@ namespace Saherator::TimeMan
 
         if (remaining <= 1) return 1;
 
-        // Respect an explicit moves-to-go value,
-        // otherwise estimate from remaining material.
+        // estimate moves remaining from material if movestogo is missing
         const int movesRemaining = tc.movestogo > 0
             ? tc.movestogo
             : estimate_moves_remaining(board);
@@ -77,35 +75,27 @@ namespace Saherator::TimeMan
         const int reserve = std::min(calculate_reserve(remaining), remaining - 1);
         const int spendable = remaining - reserve;
 
-        // Allocate the clock over the estimated horizon, then add a fraction
-        // of the increment. Cap the increment bonus relative to the base so
-        // a large increment cannot cause reckless spending of accumulated time.
+        // divide the spendable time over the remaining moves
         const int baseTime = std::max(1, spendable / movesRemaining);
 
-        // Lean more heavily on increment when the clock is low, since it is
-        // the main source of recovery in bullet/blitz time trouble. On long
-        // controls, retain a little more of it for later moves.
+        // use more of the increment in time trouble
         double incrementFactor = INCREMENT_FACTOR;
-        if (remaining <= 10000)
-            incrementFactor = 0.95;
-        else if (remaining <= 30000)
-            incrementFactor = 0.90;
-        else if (remaining >= 300000)
-            incrementFactor = 0.80;
+        if (remaining <= 10000) incrementFactor = 0.95;
+        else if (remaining <= 30000) incrementFactor = 0.90;
+        else if (remaining >= 300000) incrementFactor = 0.80;
 
-        const std::int64_t incrementTime = std::min(
-            static_cast<std::int64_t>(
+        // cap the increment bonus at twice the base time
+        const S64 incrementTime = std::min(
+            static_cast<S64>(
                 static_cast<double>(increment) * incrementFactor),
-            static_cast<std::int64_t>(baseTime) * 2);
+            static_cast<S64>(baseTime) * 2);
 
-        const std::int64_t desiredTime =
-            static_cast<std::int64_t>(baseTime) + incrementTime;
+        const S64 desiredTime = static_cast<S64>(baseTime) + incrementTime;
 
         int thinkTime = static_cast<int>(
-            std::min<std::int64_t>(desiredTime, spendable));
+            std::min<S64>(desiredTime, spendable));
 
-        // Avoid tiny searches when there is enough spendable time, without
-        // allowing the minimum to consume the protected reserve.
+        // apply the minimum think time without dipping into the reserve
         thinkTime = std::max(thinkTime, std::min(MIN_THINK_TIME, spendable));
 
         return std::max(1, thinkTime);
@@ -126,21 +116,20 @@ namespace Saherator::TimeMan
         const int reserve = std::min(calculate_reserve(remaining), remaining - 1);
         const int maximumSpend = remaining - reserve;
 
-        // Branching factor is only a weak signal. Keep its influence modest.
+        // allow extra time for a large root move list
         int bonusPercent = 0;
         if (legalMoves > 24) bonusPercent += std::min(12, (legalMoves - 24) / 2);
 
-        // Captures/promotions at the root are a cheap proxy for tactical
-        // activity. Give them a slightly stronger, but bounded, contribution.
+        // give more weight to captures and promotions; cap the total bonus at 25%
         bonusPercent += std::min(15, std::max(0, forcingMoves) * 3);
         bonusPercent = std::min(bonusPercent, 25);
 
-        const std::int64_t adjusted = static_cast<std::int64_t>(allocatedMs) * (100 + bonusPercent) / 100;
+        const S64 adjusted = static_cast<S64>(allocatedMs) * (100 + bonusPercent) / 100;
 
-        return static_cast<int>(std::min<std::int64_t>(adjusted, maximumSpend));
+        return static_cast<int>(std::min<S64>(adjusted, maximumSpend));
     }
 
-    static inline std::int64_t current_time_ns()
+    static inline S64 current_time_ns()
     {
         return std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()
@@ -158,17 +147,16 @@ namespace Saherator::TimeMan
 
     void TimeManager::ponderhit()
     {
-        // The position and clocks are unchanged. Restore the nominal soft
-        // deadline without regenerating moves or changing the hard limit.
+        // restore the initial soft limit on ponderhit and restart the clock
         if (clock_mode())
             softTimeMs.store(optimumTimeMs.load(std::memory_order_relaxed), std::memory_order_relaxed);
         searchStartNs.store(current_time_ns(), std::memory_order_relaxed);
     }
 
-    std::int64_t TimeManager::elapsed_ms() const
+    S64 TimeManager::elapsed_ms() const
     {
         const auto start = searchStartNs.load(std::memory_order_relaxed);
-        return std::max<std::int64_t>(1, (current_time_ns() - start) / 1000000);
+        return std::max<S64>(1, (current_time_ns() - start) / 1000000);
     }
 
     void TimeManager::install_budget(const Board &board, int ms)
@@ -182,8 +170,7 @@ namespace Saherator::TimeMan
             return;
         }
 
-        // A fixed movetime is an explicit budget: use it, minus a small
-        // safety margin. Partial iterations are usable, so soft == hard.
+        // fixed movetime - use the same deadline for both limits after overhead
         if (currentTC.movetime > 0)
         {
             const int hard = ms > 2 * MOVE_OVERHEAD_MS ? ms - MOVE_OVERHEAD_MS : ms;
@@ -192,20 +179,17 @@ namespace Saherator::TimeMan
             return;
         }
 
-        // Clock mode: the hard limit may stretch well past the nominal time
-        // (unstable positions), but never past a fraction of the clock.
-        std::int64_t hard = static_cast<std::int64_t>(ms) * HARD_TIME_MULTIPLIER;
+        // allow extra time for unstable searches in clock mode
+        S64 hard = static_cast<S64>(ms) * HARD_TIME_MULTIPLIER;
         const int clockLimit = get_remaining_time(board, currentTC) / 4;
-        if (clockLimit > 0)
-            hard = std::min<std::int64_t>(hard, std::max(ms, clockLimit));
-        hard = std::min<std::int64_t>(hard, std::numeric_limits<int>::max());
+        if (clockLimit > 0) hard = std::min<S64>(hard, std::max(ms, clockLimit));
+        hard = std::min<S64>(hard, std::numeric_limits<int>::max());
 
         allocatedTimeMs.store(static_cast<int>(hard), std::memory_order_relaxed);
         softTimeMs.store(ms, std::memory_order_relaxed);
     }
 
-    // Scale the soft deadline from observed search instability. The hard
-    // deadline is never changed here.
+    // adjust only the soft limit based on search stability
     void TimeManager::update_soft_time(int instability)
     {
         const int hardLimit = allocatedTimeMs.load(std::memory_order_relaxed);
@@ -220,15 +204,15 @@ namespace Saherator::TimeMan
         else if (instability >= 1) scalePercent = 115;
         else if (stableIterations >= 3) scalePercent = 75;
 
-        const std::int64_t soft = std::min<std::int64_t>(
-            static_cast<std::int64_t>(optimum) * scalePercent / 100,
+        const S64 soft = std::min<S64>(
+            static_cast<S64>(optimum) * scalePercent / 100,
             hardLimit);
 
-        softTimeMs.store(static_cast<int>(std::max<std::int64_t>(1, soft)),
+        softTimeMs.store(static_cast<int>(std::max<S64>(1, soft)),
                          std::memory_order_relaxed);
     }
 
-    // Count forcing moves once in the legal list already generated by search.
+    // count captures and promotions in the existing root move list
     int TimeManager::allocate_position_time(const Board &board, const MoveGen::MoveList &rootMoves) const
     {
         const int baseTime = TimeMan::allocate_time(board, currentTC);
@@ -255,10 +239,10 @@ namespace Saherator::TimeMan
         const int timeLimit = allocatedTimeMs.load(std::memory_order_relaxed);
         if (timeLimit <= 0) return false;
 
-        const std::int64_t start = searchStartNs.load(std::memory_order_relaxed);
-        const std::int64_t elapsed = current_time_ns() - start;
+        const S64 start = searchStartNs.load(std::memory_order_relaxed);
+        const S64 elapsed = current_time_ns() - start;
 
-        return elapsed >= static_cast<std::int64_t>(timeLimit) * 1000000;
+        return elapsed >= static_cast<S64>(timeLimit) * 1000000;
     }
 
     bool TimeManager::should_stop_before_next_iteration() const
@@ -266,24 +250,23 @@ namespace Saherator::TimeMan
         const int hardLimitMs = allocatedTimeMs.load(std::memory_order_relaxed);
         const int softLimitMs = softTimeMs.load(std::memory_order_relaxed);
 
-        // Unlimited search (infinite or depth-limited).
+        // no time limit
         if (hardLimitMs <= 0) return false;
 
-        const std::int64_t elapsedNs =
+        const S64 elapsedNs =
             current_time_ns() - searchStartNs.load(std::memory_order_relaxed);
-        const std::int64_t softLimitNs = static_cast<std::int64_t>(softLimitMs) * 1000000;
+        const S64 softLimitNs = static_cast<S64>(softLimitMs) * 1000000;
 
         if (elapsedNs >= softLimitNs) return true;
 
-        // Fixed movetime: keep going until the deadline. A partially searched
-        // iteration is still usable, so nothing is lost by starting one.
+        // allow partial iterations up to the movetime deadline
         if (currentTC.movetime > 0) return false;
 
         if (lastIterationNs <= 0) return false;
 
-        // The first root move (previous best) is searched first, so the new
-        // iteration pays off once a fraction of its predicted cost fits
-        // before the soft limit.
+        // the previous best move is searched first
+        // start another iteration if 40% of its estimated cost fits before the soft limit
+
         const double growth = std::clamp(smoothedGrowthFactor, 1.20, 3.50);
         const double predictedNextNs = static_cast<double>(lastIterationNs) * growth;
 
@@ -298,11 +281,11 @@ namespace Saherator::TimeMan
 
     void TimeManager::update_after_iteration(const IterationInfo &info)
     {
-        const std::int64_t iterationEndNs = current_time_ns();
-        const std::int64_t currentIterationNs = std::max<std::int64_t>(
+        const S64 iterationEndNs = current_time_ns();
+        const S64 currentIterationNs = std::max<S64>(
             1, iterationEndNs - iterationStartNs);
 
-        // Only trust ratios between iterations long enough to measure.
+        // ignore growth estimates from iterations shorter than 2 ms
         if (lastIterationNs >= 2000000)
         {
             const double observedGrowth =
@@ -327,4 +310,5 @@ namespace Saherator::TimeMan
         if (info.depth > 1) update_soft_time(instability);
         lastIterationNs = currentIterationNs;
     }
+
 } // namespace Saherator::TimeMan

@@ -1,5 +1,4 @@
 #pragma once
-
 #include "search.h"
 #include <condition_variable>
 #include <memory>
@@ -8,26 +7,28 @@
 #include <vector>
 
 // Manages the helper threads used by Lazy SMP.
-// Each helper searches its own copy of the root position and shares
-// the transposition table with the other workers.
+// Each helper searches its own copy of the root position and
+// shares the transposition table with the other workers.
 
 namespace Saherator::Search
 {
     constexpr int MAX_THREADS = 64;
 
-    // The UCI search thread runs the main worker. Only helpers live here.
+    // the UCI search thread runs the main worker, only helpers live here
     class HelperPool
     {
     public:
-        explicit HelperPool(TT::Table &table) : table(table) {}
+        explicit HelperPool(TT::Table &tt) : table(tt) {}
         ~HelperPool();
 
-        // UCI calls these only after joining the main search thread.
+        // UCI calls these only after joining the main search thread
+
         void set_threads(int count);
         void clear_history();
         bool empty() const { return helpers.empty(); }
 
-        // Only the main worker dispatches work and waits for completion.
+        // only the main worker dispatches work and waits for completion
+
         void start(const Board &board, const MoveGen::MoveList &moves, int depth);
         void finish();
         U64 nodes() const;
@@ -50,7 +51,7 @@ namespace Saherator::Search
         U64 generation = 0;
         int pending = 0;
 
-        // Immutable from dispatch until every helper has returned.
+        // root position shared by helpers, read-only during search
         Board position;
         MoveGen::MoveList rootMoves;
         int maxDepth = 0;
@@ -58,4 +59,5 @@ namespace Saherator::Search
         void run(Helper &helper);
         void shutdown();
     };
+
 } // namespace Saherator::Search

@@ -42,7 +42,7 @@ namespace Saherator::Search
         }
         catch (...)
         {
-            // Clean up even if thread creation fails halfway through.
+            // stop any helpers already started if thread creation fails
             shutdown();
             table.set_shared(false);
             throw;
@@ -112,4 +112,5 @@ namespace Saherator::Search
             if (--pending == 0) idle.notify_one();
         }
     }
+
 } // namespace Saherator::Search

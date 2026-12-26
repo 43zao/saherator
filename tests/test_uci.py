@@ -31,6 +31,10 @@ async def check_engine(engine):
     for option in ("Hash", "Threads", "Ponder", "OwnBook", "BookFile", "SyzygyPath"):
         require(any(line.startswith(f"option name {option} ") for line in output), output)
 
+    hash_option = next(line.split() for line in output if line.startswith("option name Hash "))
+    min_hash = int(hash_option[hash_option.index("min") + 1])
+    max_hash = int(hash_option[hash_option.index("max") + 1])
+
     # Exercise the actual startup hash table before resizing it.
     send("setoption name OwnBook value false")
     send("position startpos moves f2f3 e7e5 g2g4")
@@ -38,11 +42,58 @@ async def check_engine(engine):
     output = await until("bestmove ")
     require(output[-1] == "bestmove d8h4" and "score mate 1" in output[-2], output)
 
-    send("setoption name Hash value 4")
+    # Invalid commands must leave the last complete position intact.
+    send("d")
+    previous = (await until("FEN: "))[-1]
+    for command in ("position", "position other", "position startpos e2e4",
+                    "position startpos moves e2e4 e7e6 e4e6",
+                    "position fen 8/8/8/8/8/8/8/8 w - - 0 1",
+                    "position fen k7/8/8/8/8/8/8/R6K w - - 0 1",
+                    "position fen k7/8/8/8/8/8/8/K7 w - - 0 1 moves a1a2 a8a6"):
+        send(command)
+        send("d")
+        output = await until("FEN: ")
+        require(output[0].startswith("info string ") and output[-1] == previous, output)
+
+    send("position fen k7/8/8/8/8/8/8/K7 w - - 0 1 moves a1a2")
+    send("d")
+    output = await until("FEN: ")
+    require(output[-1] == "FEN: k7/8/8/8/8/8/K7/8 b - - 1 1", output)
+
+    send("position startpos")
+    send("go wtime 0 btime 0 winc 0 binc 0")
+    output = await until("bestmove ")
+    require(output[-1] != "bestmove 0000", output)
+
+    # A rejected command must not cancel the active search.
+    send("go ponder depth 1")
+    await until("info depth 1 ")
+    for params in ("depth", "depth 0", "depth 65", "depth 2x", "perft -1", "perft 1025",
+                   "movetime 0", "movestogo -1", "wtime abc", "btime -5", "winc 2.5",
+                   "binc 2147483648", "depth 3 movetime"):
+        send("go " + params)
+        send("isready")
+        output = await until("readyok")
+        require(len(output) == 2 and output[0].startswith("info string invalid "), output)
+    for option in ("Hash value 64MB", "Threads value 2x"):
+        send("setoption name " + option)
+        send("isready")
+        output = await until("readyok")
+        require(len(output) == 2 and "expects an integer" in output[0], output)
+    for suffix in ("", f" value {min_hash - 1}", f" value {max_hash + 1}"):
+        send("setoption name Hash" + suffix)
+        send("isready")
+        output = await until("readyok")
+        require(len(output) == 2 and output[0].endswith(f"between {min_hash} and {max_hash} MB"), output)
+    send("ponderhit")
+    await until("bestmove ")
+
+    send(f"setoption name Hash value {min_hash}")
     send("setoption name Threads value 2")
     send("isready")
     output = await until("readyok")
-    require("info string Hash set to 4 MB" in output and "info string Threads set to 2" in output, output)
+    require(f"info string Hash set to {min_hash} MB" in output and
+            "info string Threads set to 2" in output, output)
 
     # The test command must preserve the game position and the selected book.
     with tempfile.TemporaryDirectory() as directory:

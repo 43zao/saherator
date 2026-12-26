@@ -8,7 +8,7 @@
 
 namespace Saherator::Search
 {
-    // One instance per worker. Only history survives between searches.
+    // one instance per worker, only history survives between searches
     struct SearchState
     {
         U64 nodes = 0;
@@ -19,7 +19,7 @@ namespace Saherator::Search
         Ordering::History history;
     };
 
-    // The UCI thread prepares the search before launch and can interrupt it.
+    // the UCI thread prepares the search before launch, and can interrupt it
     struct SearchControl
     {
         TimeMan::TimeManager timer;
@@ -28,7 +28,7 @@ namespace Saherator::Search
 
         void prepare(const TimeMan::TimeControl &tc, bool ponder)
         {
-            // Never clear stop in the worker: an immediate UCI stop could be lost.
+            // never clear stop in the worker - an immediate UCI stop could be lost
             stopRequested.store(false, std::memory_order_relaxed);
             pondering.store(ponder, std::memory_order_relaxed);
             timer.configure(tc);
@@ -49,4 +49,5 @@ namespace Saherator::Search
             if (!stopped() && !is_pondering() && timer.hard_limit_reached()) stop();
         }
     };
+
 } // namespace Saherator::Search

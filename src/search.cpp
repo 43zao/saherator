@@ -10,15 +10,16 @@
 
 namespace Saherator::Search
 {
-    //--------------------------------------------------
+    // =========================================
     // CONSTANTS
-    //--------------------------------------------------
+    // =========================================
 
     constexpr int TB_TT_DEPTH = 101;
     constexpr int NO_EVAL = std::numeric_limits<int>::max();
     constexpr int MAX_SEARCH_PLY = 200;
 
-    // Pruning / reduction constants
+    // pruning / reduction constants
+
     constexpr int RFP_MARGIN = 100;
     constexpr int FUTILITY_BASE = 120;
     constexpr int FUTILITY_PER_DEPTH = 90;
@@ -29,9 +30,17 @@ namespace Saherator::Search
     constexpr int SINGULAR_MARGIN_PER_DEPTH = 2;
     constexpr int QS_DELTA_MARGIN = 200;
 
-    //--------------------------------------------------
+    // cap depth and move index independently of the search limits
+
+    constexpr int LMR_DEPTH_COUNT = 64;
+    constexpr int LMR_MOVE_COUNT = 64;
+    constexpr int LMR_HISTORY_DIVISOR = 8192;
+    constexpr double LMR_BASE = 0.75;
+    constexpr double LMR_DIVISOR = 2.25;
+
+    // =========================================
     // SCORE HELPERS
-    //--------------------------------------------------
+    // =========================================
 
     static int tablebase_score(int wdl, int ply)
     {
@@ -40,14 +49,15 @@ namespace Saherator::Search
         return 0;
     }
 
-    // Shared read-only reduction table.
-    static const auto lmrTable = [] {
-        std::array<std::array<int, 64>, 64> reductions{};
-        for (int d = 1; d < 64; ++d)
-            for (int m = 1; m < 64; ++m)
+    // shared LMR table
+    static const auto lmrTable = []
+    {
+        std::array<std::array<int, LMR_MOVE_COUNT>, LMR_DEPTH_COUNT> reductions{};
+        for (int d = 1; d < LMR_DEPTH_COUNT; ++d)
+            for (int m = 1; m < LMR_MOVE_COUNT; ++m)
                 reductions[d][m] = static_cast<int>(
-                    0.75 + std::log(static_cast<double>(d)) *
-                           std::log(static_cast<double>(m)) / 2.25);
+                    LMR_BASE + std::log(static_cast<double>(d)) *
+                               std::log(static_cast<double>(m)) / LMR_DIVISOR);
         return reductions;
     }();
 
@@ -57,16 +67,16 @@ namespace Saherator::Search
         state.history.clear();
     }
 
-    //--------------------------------------------------
+    // =========================================
     // POSITION UTILITIES
-    //--------------------------------------------------
+    // =========================================
 
     static bool is_50_move_draw(const Board &board)
     {
         return board.halfmove >= 100;
     }
 
-    // A checkmate delivered on the move that reaches 100 plies still wins.
+    // checkmate takes precedence over the 50-move rule
     static int fifty_move_score(const Board &board, bool inCheck)
     {
         if (!inCheck) return 0;
@@ -76,8 +86,8 @@ namespace Saherator::Search
         return legal.count == 0 ? -Eval::MATE_SCORE + board.ply : 0;
     }
 
-    // Inside the search tree a single repetition is already a draw. Positions
-    // from before the root need a real three-fold repetition.
+    // one repetition within the search tree counts as a draw
+    // positions before the root require threefold repetition
     bool SearchWorker::is_repetition(const Board &board) const
     {
         const int ply = board.ply;
@@ -86,11 +96,10 @@ namespace Saherator::Search
 
         for (int i = ply - 2; i >= limit; i -= 2)
         {
-            // Never look across a null move.
-            if (board.undo_stack[i].move == 0 || board.undo_stack[i + 1].move == 0)
-                break;
+            // stop at the last null move
+            if (board.undoStack[i].move == 0 || board.undoStack[i + 1].move == 0) break;
 
-            if (board.undo_stack[i].zobrist == board.zobrist)
+            if (board.undoStack[i].zobrist == board.zobrist)
             {
                 if (i >= state.rootPly) return true;
                 if (++count >= 3) return true;
@@ -122,7 +131,7 @@ namespace Saherator::Search
                bit_count(board.occ[BOTH]) <= static_cast<int>(Tablebase::largest());
     }
 
-    // Distance to a forced mate in plies from the root, or 0 if not a mate.
+    // plies from the root to mate, 0 if no forced mate
     int SearchWorker::mate_plies(int score) const
     {
         if (score >= Eval::MATE_BOUND)
@@ -132,8 +141,8 @@ namespace Saherator::Search
         return 0;
     }
 
-    // Walks the transposition table from `first`, validating every move
-    // against the legal move list. The board is restored before returning.
+    // follow legal TT moves from the first move to reconstruct the PV
+    // undo all moves before returning
     int SearchWorker::extract_pv(Board &board, Move first, Move *pv, int maxLen) const
     {
         int count = 0;
@@ -172,9 +181,9 @@ namespace Saherator::Search
         return count;
     }
 
-    //--------------------------------------------------
+    // =========================================
     // QUIESCENCE
-    //--------------------------------------------------
+    // =========================================
 
     int SearchWorker::quiescence(Board &board, int alpha, int beta)
     {
@@ -194,6 +203,7 @@ namespace Saherator::Search
         if (is_50_move_draw(board)) return fifty_move_score(board, inCheck);
 
         // transposition table probe
+
         Move ttMove = 0;
         TT::TTEntry hit;
         if (table.probe(board.zobrist, hit))
@@ -227,7 +237,7 @@ namespace Saherator::Search
 
         if (inCheck)
         {
-            // No stand-pat in check: every legal evasion must be searched.
+            // no stand-pat in check; generate all legal evasions
             bestScore = -Eval::MATE_SCORE + ply;
             Attacks::generate_legal_fast(board, moves);
 
@@ -235,7 +245,7 @@ namespace Saherator::Search
         }
         else
         {
-            // Stalemate is a draw even when stand-pat would cut off.
+            // check for stalemate before the stand-pat cutoff
             if (Attacks::is_stalemate(board)) return 0;
 
             standPat = Eval::evaluate(board);
@@ -299,12 +309,12 @@ namespace Saherator::Search
         return bestScore;
     }
 
-    //--------------------------------------------------
+    // =========================================
     // MAIN SEARCH NODE
-    //--------------------------------------------------
+    // =========================================
 
-    // The legal hash move is already first. Search every alternative at a
-    // reduced depth without probing, pruning or storing the restricted node.
+    // skip the hash move at index 0 and search the alternatives at reduced depth
+    // avoid TT cutoffs and stores for the position with the hash move excluded
     bool SearchWorker::is_singular(Board &board, const MoveGen::MoveList &moves,
                                    int depth, int threshold)
     {
@@ -325,7 +335,7 @@ namespace Saherator::Search
 
     int SearchWorker::search_node(Board &board, int depth, int alpha, int beta, bool canNull)
     {
-        // Leaf: hand over before doing any per-node work.
+        // go straight to quiescence at the depth limit
         if (depth <= 0) return quiescence(board, alpha, beta);
 
         visit_node();
@@ -354,6 +364,7 @@ namespace Saherator::Search
         if (alpha >= beta) return alpha;
 
         // transposition table probe
+
         Move ttMove = 0;
         TT::TTEntry hit;
         if (table.probe(board.zobrist, hit))
@@ -383,6 +394,7 @@ namespace Saherator::Search
         }
 
         // static evaluation (never computed in check)
+
         int staticEval = NO_EVAL;
         bool improving = false;
 
@@ -423,11 +435,10 @@ namespace Saherator::Search
 
             if (control.stopped()) return 0;
 
-            if (score >= beta)
-                return score >= Eval::TB_BOUND ? beta : score;
+            if (score >= beta) return score >= Eval::TB_BOUND ? beta : score;
         }
 
-        // Internal iterative reduction only at deeper nodes outside check.
+        // internal iterative reduction
         if (depth >= 6 && !inCheck && ttMove == 0) depth--;
 
         MoveGen::MoveList moves;
@@ -462,8 +473,8 @@ namespace Saherator::Search
 
             if (!tactical) ++quietSeen;
 
-            // Only a sufficiently deep exact score or lower bound can
-            // establish a target for the alternatives. Never extend TB/mates.
+            // use a deep enough exact score or lower bound for singular verification
+            // exclude mate and tablebase scores
             int extension = 0;
             if (i == 0 && move == ttMove && depth >= SINGULAR_MIN_DEPTH &&
                 searchPly < 2 * state.rootDepth && hit.depth >= depth - 3 && hit.depth != TB_TT_DEPTH &&
@@ -477,14 +488,15 @@ namespace Saherator::Search
                 if (control.stopped()) return 0;
             }
 
-            // Ordinary quiet scores already include the continuation terms.
+            // quiet move scores already include continuation history
+
             const bool killer = move == killer1 || move == killer2;
             const int historyScore = killer ? state.history.score(us, move, rows) : picker.score();
             board.make_move(move);
 
             const bool givesCheck = Attacks::is_in_check(board);
 
-            // Reuse the full SEE result from move ordering.
+            // reuse the SEE score from move ordering
             if (isCapture && !isPromo && depth <= SEE_PRUNE_MAX_DEPTH &&
                 i > 0 && move != ttMove && !pvNode && !inCheck && !givesCheck &&
                 bestScore > -Eval::TB_BOUND && std::abs(alpha) < Eval::TB_BOUND &&
@@ -494,8 +506,8 @@ namespace Saherator::Search
                 continue;
             }
 
-            // late move, history and futility pruning (quiet, non-checking
-            // moves in non-PV nodes, never before the first move is searched)
+            // late move, history and futility pruning for quiet moves outside the PV
+            // skip the first move, checks and check evasions
             if (!tactical && !givesCheck && i > 0 && !pvNode && !inCheck && bestScore > -Eval::TB_BOUND)
             {
                 bool prune = false;
@@ -534,21 +546,23 @@ namespace Saherator::Search
                 int reduction = 0;
                 if (depth >= 3 && !tactical && !givesCheck && i >= (pvNode ? 4 : 3))
                 {
-                    reduction = lmrTable[std::min(depth, 63)][std::min(i, 63)];
+                    const int depthIndex = std::min(depth, LMR_DEPTH_COUNT - 1);
+                    const int moveIndex = std::min(i, LMR_MOVE_COUNT - 1);
+                    reduction = lmrTable[depthIndex][moveIndex];
 
                     if (pvNode) --reduction;
                     if (!improving) ++reduction;
                     if (killer) --reduction;
 
-                    reduction -= std::clamp(historyScore / 8192, -2, 2);
+                    reduction -= std::clamp(historyScore / LMR_HISTORY_DIVISOR, -2, 2);
 
                     reduction = std::max(0, std::min(reduction, newDepth - 1));
                 }
 
-                // (possibly reduced) null-window search
+                // null-window search at the adjusted depth
                 score = -search_node(board, newDepth - reduction, -alpha - 1, -alpha, true);
 
-                // only a reduced search needs a full-depth null-window verify
+                // repeat at full depth if the reduced search beats alpha
                 if (score > alpha && reduction > 0)
                     score = -search_node(board, newDepth, -alpha - 1, -alpha, true);
 
@@ -580,8 +594,7 @@ namespace Saherator::Search
                 break;
             }
 
-            if (!tactical && quietCount < 64)
-                quietsSearched[quietCount++] = move;
+            if (!tactical && quietCount < 64) quietsSearched[quietCount++] = move;
         }
 
         TT::TTFlag flag = TT::TT_EXACT;
@@ -599,9 +612,9 @@ namespace Saherator::Search
         return search_node(board, depth, alpha, beta, true);
     }
 
-    //--------------------------------------------------
+    // =========================================
     // ROOT SEARCH
-    //--------------------------------------------------
+    // =========================================
 
     SearchResult SearchWorker::search_root(Board &board, const MoveGen::MoveList &rootMoves,
                                            int depth, int alpha, int beta)
@@ -610,16 +623,16 @@ namespace Saherator::Search
         result.bestMove = 0;
         result.score = -Eval::INF;
 
-        // Ordering swaps moves in place. Start each pass in generation order.
+        // copy the root moves before each pass since ordering swaps them in place
         MoveGen::MoveList moves;
         moves.count = rootMoves.count;
-        // Change tie-breaking among equally scored moves on helper threads.
+
+        // rotate the move list to break ties differently on helper threads
         const int offset = id == 0 ? 0 : id % moves.count;
         std::rotate_copy(rootMoves.moves, rootMoves.moves + offset,
                          rootMoves.moves + moves.count, moves.moves);
 
-        // Previous iteration's best move first. The root is never stored in
-        // the TT (negamax never searches it), so it has to be carried here.
+        // try the previous best move first; the root loop does not store it in the TT
         Move ttMove = state.rootBestMove;
         if (!ttMove)
         {
@@ -649,7 +662,7 @@ namespace Saherator::Search
                 if (score > alpha && score < beta)
                 {
                     score = -search_node(board, depth - 1, -beta, -alpha, true);
-                }    
+                }
             }
 
             board.unmake_move();
@@ -670,9 +683,9 @@ namespace Saherator::Search
         return result;
     }
 
-    //--------------------------------------------------
+    // =========================================
     // MAIN SEARCH
-    //--------------------------------------------------
+    // =========================================
 
     static bool contains_move(const MoveGen::MoveList &list, Move move)
     {
@@ -738,7 +751,7 @@ namespace Saherator::Search
             return best;
         }
 
-        // Only one legal move on a running clock: play it immediately.
+        // play the only legal move immediately in clock mode
         if (rootMoves.count == 1 && timer.clock_mode())
         {
             best.bestMove = rootMoves.moves[0];
@@ -753,7 +766,7 @@ namespace Saherator::Search
         best = search_iterations(board, rootMoves, maxDepth, pool);
         if (pool) pool->finish();
 
-        // Stopped before depth 1 produced anything: never return a null move.
+        // fall back to a legal move if stopped before depth 1
         if (best.bestMove == 0)
         {
             best.bestMove = rootMoves.moves[0];
@@ -761,7 +774,8 @@ namespace Saherator::Search
             best.depth = 0;
         }
 
-        // Ponder move: second PV move, validated against the legal moves.
+        // use the second legal move in the PV as the ponder move
+
         Move pv[2];
         const int pvLen = extract_pv(board, best.bestMove, pv, 2);
         best.ponderMove = pvLen >= 2 ? pv[1] : 0;
@@ -779,8 +793,8 @@ namespace Saherator::Search
         // iterative deepening
         for (int depth = 1; depth <= maxDepth; depth++)
         {
-            // Stagger helper depths to avoid duplicating the main search.
-            // Keep depth one for aspiration seeding and respect the final depth.
+            // stagger helper depths to reduce duplicate work
+            // always search depth 1 and the final depth
             if (id != 0)
             {
                 if (control.stopped()) break;
@@ -800,6 +814,7 @@ namespace Saherator::Search
             if (id == 0) timer.begin_iteration();
 
             // aspiration window setup
+
             int delta = 20;
             int alpha = -Eval::INF;
             int beta = Eval::INF;
@@ -826,9 +841,8 @@ namespace Saherator::Search
 
                 if (control.stopped())
                 {
-                    // A partial iteration is usable when it found a move that
-                    // really beat the window, or when an earlier pass already
-                    // failed high with a proven move.
+                    // keep a partial result if it raised alpha
+                    // otherwise fall back to a previous fail-high from this iteration
                     if (current.bestMove != 0 && current.score > callAlpha)
                     {
                         usable = true;
@@ -872,7 +886,7 @@ namespace Saherator::Search
                 }
             }
 
-            // Nothing trustworthy from this iteration: keep the previous one.
+            // keep the last completed iteration if interrupted without a usable move
             if (!usable) break;
 
             if (!completed)
@@ -904,7 +918,7 @@ namespace Saherator::Search
             info.pvLength = extract_pv(board, best.bestMove, info.pv, std::min(depth, MAX_PV));
             report(info);
 
-            // A proven mate on a timed search: no point in searching deeper.
+            // stop timed searches once the mate is confirmed
             if (timer.timed() && !control.is_pondering())
             {
                 const int mp = mate_plies(best.score);
@@ -914,4 +928,5 @@ namespace Saherator::Search
 
         return best;
     }
+
 } // namespace Saherator::Search

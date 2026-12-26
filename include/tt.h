@@ -2,6 +2,7 @@
 #include "eval.h"
 #include <vector>
 #include <atomic>
+#include <cstddef>
 #include <memory>
 
 // Caches search scores, bounds and best moves by Zobrist key.
@@ -9,7 +10,8 @@
 
 namespace Saherator::TT
 {
-    // Default transposition table size in MB.
+    // default transposition table size in MB
+
     constexpr int DEFAULT_HASH_SIZE = 16;
     constexpr int MIN_HASH_SIZE = 4;
     constexpr int MAX_HASH_SIZE = 512;
@@ -25,7 +27,7 @@ namespace Saherator::TT
     {
         U64 key = 0;            // Zobrist key of the position
         Move bestMove = 0;
-        S16 score = 0;          // Score relative to this node
+        S16 score = 0;          // score relative to this node
         U8 flag : 2;            // holds a TTFlag
         U8 generation : 6;      // modulo 64
         S8 depth = -1;          // search depth, 0 = quiescence, 101 = tablebase
@@ -35,7 +37,8 @@ namespace Saherator::TT
 
     static_assert(sizeof(TTEntry) == 16, "Unexpected TTEntry size");
 
-    // Mate and tablebase scores are stored relative to the node, not the root.
+    // mate and tablebase scores are stored relative to the node, not the root
+
     inline int score_to_tt(int score, int ply)
     {
         if (score >= Eval::TB_BOUND) return score + ply;
@@ -50,7 +53,6 @@ namespace Saherator::TT
         return score;
     }
 
-    // Resize, clear and change sharing mode only between searches.
     class Table
     {
         std::vector<TTEntry> entries;
@@ -62,8 +64,10 @@ namespace Saherator::TT
             return entry.depth - 4 * age;
         }
 
-        // Protect both entries during replacement. Contention costs a miss
-        // or a skipped store, never a wait. Single-thread searches bypass this.
+        // striped locks for thread-safe TT access;
+        // contention costs a miss or a skipped store, never a wait;
+        // single-thread searches bypass this
+
         static constexpr std::size_t STRIPES = 1 << 16;
         struct Stripe { std::atomic_flag busy = ATOMIC_FLAG_INIT; };
         std::unique_ptr<Stripe[]> stripes;
@@ -89,13 +93,16 @@ namespace Saherator::TT
         }
 
     public:
-        // Advance once on the main worker before any helpers start.
+        // advance once on the main worker before any helpers start
         void new_search() { generation = (generation + 1) % 64; }
+
+        // call these only when all search threads are idle
+
         void resize(int hashSizeMB);
         void clear();
         void set_shared(bool shared);
 
-        // Copy the hit so callers never hold a pointer into a replaceable bucket.
+        // copy the hit so callers never hold a pointer into a replaceable bucket
         bool probe(U64 key, TTEntry &hit)
         {
             const auto index = bucket(key);
@@ -109,7 +116,7 @@ namespace Saherator::TT
             return true;
         }
 
-        // Score must already be converted with score_to_tt().
+        // score must already be converted with score_to_tt()
         void store(U64 key, int depth, int score, TTFlag flag, Move best)
         {
             const auto index = bucket(key);
@@ -124,7 +131,8 @@ namespace Saherator::TT
             if (same)
             {
                 same->generation = generation;
-                // Do not let a shallow result overwrite a deeper one.
+
+                // do not let a shallow result overwrite a deeper one
                 if (depth < same->depth) return;
 
                 const Move keep = same->bestMove;
@@ -135,7 +143,7 @@ namespace Saherator::TT
                 return;
             }
 
-            // Fill empty slots first, then evict the less valuable entry.
+            // fill empty slots first, then evict the less valuable entry
             const bool replaceFirst = b[0].depth < 0 ||
                                       (b[1].depth >= 0 && priority(b[0]) < priority(b[1]));
             TTEntry &slot = b[replaceFirst ? 0 : 1];
@@ -147,4 +155,5 @@ namespace Saherator::TT
             slot.bestMove = best;
         }
     };
+
 } // namespace Saherator::TT

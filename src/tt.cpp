@@ -21,16 +21,16 @@ namespace Saherator::TT
         const std::size_t bytes = static_cast<std::size_t>(hashSizeMB) * 1024 * 1024;
         const std::size_t maxEntries = bytes / sizeof(TTEntry);
 
-        // Calculate the largest power-of-two bucket count that fits.
-        // Each bucket contains exactly two adjacent entries.
+        // largest power of two that fits, with two entries per bucket
         std::size_t bucketCount = 1;
 
         while (bucketCount <= (maxEntries / 4)) bucketCount <<= 1;
 
         const std::size_t newSize = bucketCount * 2;
 
-        // Replace the old table with the new one.
+        // keep the old table until allocation succeeds
         std::vector<TTEntry> newTable(newSize);
         entries.swap(newTable);
     }
+
 } // namespace Saherator::TT
