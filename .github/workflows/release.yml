@@ -20,11 +20,11 @@ jobs:
         include:
           - os: ubuntu-latest
             platform: linux-x64
-            asset: Saherator-linux-x64
+            suffix: ""
 
           - os: windows-latest
             platform: windows-x64
-            asset: Saherator-windows-x64.exe
+            suffix: ".exe"
 
     steps:
       - name: Checkout repository
@@ -54,6 +54,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cmake -S . -B build-release \
+            -DSAHERATOR_VERSION="$GITHUB_REF_NAME" \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="${GITHUB_WORKSPACE}/dist" \
             -DSAHERATOR_EMBED_OPENING_BOOK=ON \
@@ -65,6 +66,7 @@ jobs:
         shell: msys2 {0}
         run: |
           cmake -S . -B build-release -G Ninja \
+            -DSAHERATOR_VERSION="$GITHUB_REF_NAME" \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="${PWD}/dist" \
             -DCMAKE_EXE_LINKER_FLAGS="-static -static-libgcc -static-libstdc++" \
@@ -81,25 +83,23 @@ jobs:
         shell: msys2 {0}
         run: cmake --build build-release --config Release --parallel
 
-      - name: Prepare release binary (Linux)
-        if: runner.os == 'Linux'
+      - name: Prepare and verify versioned release binary
+        shell: bash
+        env:
+          SUFFIX: ${{ matrix.suffix }}
+          PLATFORM: ${{ matrix.platform }}
         run: |
           mkdir -p release-assets
-          cp dist/Saherator release-assets/${{ matrix.asset }}
-          chmod +x release-assets/${{ matrix.asset }}
-
-      - name: Prepare release binary (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force release-assets | Out-Null
-          Copy-Item dist/Saherator.exe release-assets/${{ matrix.asset }}
+          asset="release-assets/Saherator-${GITHUB_REF_NAME}-${PLATFORM}${SUFFIX}"
+          cp "dist/Saherator${SUFFIX}" "$asset"
+          chmod +x "$asset"
+          printf 'uci\nquit\n' | "$asset" | tr -d '\r' | grep -Fx "id name Saherator $GITHUB_REF_NAME"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
-          name: saherator-${{ matrix.platform }}
-          path: release-assets/${{ matrix.asset }}
+          name: saherator-${{ github.ref_name }}-${{ matrix.platform }}
+          path: release-assets/*
           if-no-files-found: error
           retention-days: 7
 
