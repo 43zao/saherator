@@ -16,6 +16,7 @@ namespace Saherator
         U8 castling;        // castling rights before move
         S8 ep;              // en-passant square before move
         U8 halfmove;        // halfmove clock before move
+        U16 fullmove;       // fullmove number before move
     };
 
     struct Board

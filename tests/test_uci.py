@@ -42,6 +42,26 @@ async def check_engine(engine):
     output = await until("bestmove ")
     require(output[-1] == "bestmove d8h4" and "score mate 1" in output[-2], output)
 
+    # Check mate scores beyond ply 1000 and with just one undo slot left.
+    for cycles in (250, 255):
+        moves = "g1f3 g8f6 f3g1 f6g8 " * cycles + "f2f3 e7e5 g2g4"
+        send("position startpos moves " + moves)
+        send("d")
+        output = await until("FEN: ")
+        require(output[-1].endswith(f" 0 {2 * cycles + 2}"), output)
+        send("go depth 2")
+        output = await until("bestmove ")
+        require(output[-1] == "bestmove d8h4", output)
+        for depth in (1, 2):
+            require(any(line.startswith(f"info depth {depth} score mate 1 ") and " pv d8h4" in line
+                        for line in output), output)
+
+    send("position startpos moves " + "g1f3 g8f6 f3g1 f6g8 " * 250 + "f2f3 e7e5 g2g4 d8h4")
+    send("go depth 1")
+    output = await until("bestmove ")
+    require(output[-1] == "bestmove 0000" and "score mate 0" in output[-2], output)
+    send("position startpos moves f2f3 e7e5 g2g4")
+
     # Invalid commands must leave the last complete position intact.
     send("d")
     previous = (await until("FEN: "))[-1]

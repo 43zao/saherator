@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <cstring>
 #include <sstream>
 
@@ -395,15 +396,16 @@ namespace Saherator
         u.castling = castling;
         u.ep = ep;
         u.halfmove = halfmove;
+        u.fullmove = fullmove;
         u.zobrist = zobrist;
         undoStack[ply++] = u;
 
         // halfmove clock
         if (piece == W_P || piece == B_P || captured != EMPTY || (flags & MF_PROMO)) halfmove = 0;
-        else halfmove++;
+        else if (halfmove < std::numeric_limits<U8>::max()) ++halfmove;
 
         // fullmove increment
-        if (us == BLACK) fullmove++;
+        if (us == BLACK && fullmove < std::numeric_limits<U16>::max()) ++fullmove;
 
         zobrist ^= ep_hash(*this);
 
@@ -569,10 +571,9 @@ namespace Saherator
         castling = u.castling;
         ep = u.ep;
         halfmove = u.halfmove;
+        fullmove = u.fullmove;
         zobrist = u.zobrist;
         stm = opposite(stm);    // restore the side that made the move
-
-        if (stm == BLACK) fullmove--;
 
         const int from = move_from(mv);
         const int to = move_to(mv);
@@ -662,6 +663,7 @@ namespace Saherator
         u.castling = castling;
         u.ep = ep;
         u.halfmove = halfmove;
+        u.fullmove = fullmove;
         u.zobrist = zobrist;
 
         // remove EP hash
@@ -673,9 +675,8 @@ namespace Saherator
         stm = opposite(stm);
         zobrist ^= zobSide;
 
-        halfmove++;
-
-        if (stm == WHITE) fullmove++;
+        if (halfmove < std::numeric_limits<U8>::max()) ++halfmove;
+        if (stm == WHITE && fullmove < std::numeric_limits<U16>::max()) ++fullmove;
     }
 
     void Board::unmake_null_move()
@@ -686,10 +687,9 @@ namespace Saherator
         castling = u.castling;
         ep = u.ep;
         halfmove = u.halfmove;
+        fullmove = u.fullmove;
 
         stm = opposite(stm);
-
-        if (stm == BLACK) fullmove--;
     }
 
 } // namespace Saherator

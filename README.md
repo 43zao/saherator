@@ -4,7 +4,7 @@ A bitboard-based chess engine written from scratch in C++17.
 
 Built with passion as a learning project that connects my career with my favorite pastime. :]
 
-[Estimated strength of ~2900 Elo on the CCRL Blitz scale](#playing-strength) (single-threaded)
+[v1.6.0 estimated at ~2900 Elo on the CCRL Blitz scale](#playing-strength) (single-threaded)
 
 [Challenge Šaherator on Lichess!](https://lichess.org/@/saherator)
 
@@ -45,7 +45,7 @@ Built with passion as a learning project that connects my career with my favorit
 
 ## Playing strength
 
-Šaherator's estimated single-threaded strength is **~2900 Elo**. It finished 19 Elo behind Stash 25.0, rated 2932 on the [CCRL Blitz list](https://computerchess.org.uk/404/rating_list_all.html) on December 22, 2026, and scored 48.50% against Stockfish set to 2900.
+Šaherator v1.6.0 had an estimated single-threaded strength of **~2900 Elo** on the CCRL Blitz scale. It finished 19 Elo behind Stash 25.0, rated 2932 on the [CCRL Blitz list](https://computerchess.org.uk/404/rating_list_all.html) on December 22, 2026, and scored 48.50% against Stockfish set to 2900.
 
 All 1,000 games were played in fastchess at 60+0.6 with one thread and 256 MB of hash per engine. Openings came from `8moves_v3.pgn`. Results are from Šaherator's perspective.
 

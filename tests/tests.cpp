@@ -243,6 +243,18 @@ namespace Saherator::Tests
         verify(position("k7/8/8/8/8/8/8/K7 w - -"), "k7/8/8/8/8/8/8/K7 w - - 0 1", 0);
         verify(position("k7/8/8/8/8/8/8/K7 w - - 7"), "k7/8/8/8/8/8/8/K7 w - - 7 1", 0);
 
+        // saturated counters must survive normal and null move undo
+        const char *maximum = "k7/8/8/8/8/8/8/K7 b - - 255 65535";
+        b = position(maximum);
+        b.make_move(legal(b, "a8a7"));
+        verify(b, "8/k7/8/8/8/8/8/K7 w - - 255 65535", 1);
+        b.unmake_move();
+        verify(b, maximum, 0);
+        b.make_null_move();
+        verify(b, "k7/8/8/8/8/8/8/K7 w - - 255 65535", 1);
+        b.unmake_null_move();
+        verify(b, maximum, 0);
+
         b = position(EP);
         CHECK(b.zobrist != position("k7/8/8/3pP3/8/8/8/4K3 w - - 0 2").zobrist);
         b.make_null_move();
@@ -599,6 +611,20 @@ namespace Saherator::Tests
             CHECK(!table.probe(a, hit) && !table.probe(c, hit));
         }
 
+        // the final undo slot still belongs to the decisive score bands
+        for (int sign : {-1, 1})
+        {
+            for (int base : {Eval::TB_WIN_SCORE, Eval::MATE_SCORE})
+            {
+                const int score = sign * (base - Board::MAX_PLY);
+                CHECK(TT::score_to_tt(score, Board::MAX_PLY) == sign * base);
+                CHECK(TT::score_from_tt(sign * base, Board::MAX_PLY) == score);
+                CHECK((std::abs(score) >= Eval::MATE_BOUND) == (base == Eval::MATE_SCORE));
+            }
+            const int ordinary = sign * (Eval::TB_BOUND - 1);
+            CHECK(TT::score_to_tt(ordinary, Board::MAX_PLY) == ordinary);
+        }
+
         for (int sign : {-1, 1})
             for (int score : {100, Eval::TB_WIN_SCORE - 20, Eval::MATE_SCORE - 10})
             {
@@ -793,6 +819,22 @@ namespace Saherator::Tests
         CHECK(b.zobrist == b.undoStack[0].zobrist);
         CHECK(f.worker.negamax(b, 2, -Eval::INF, Eval::INF) == 0);
         CHECK(f.worker.quiescence(b, -Eval::INF, Eval::INF) == 0);
+    }
+
+    static void stalemate_pruning()
+    {
+        SearchFixture f;
+        const char *fen = "Bn6/1P6/1P6/8/8/6k1/7b/7K w - - 0 1";
+        Board b = position(fen);
+        CHECK(!Attacks::is_in_check(b) && Attacks::is_stalemate(b));
+
+        // the narrow window permits reverse futility at depth 1 and a null move at depth 3
+        for (int depth : {1, 3})
+        {
+            f.worker.new_game();
+            CHECK(f.worker.negamax(b, depth, 0, 1) == 0);
+            verify(b, fen, 0);
+        }
     }
 
     static void search_bounds()
@@ -1062,6 +1104,7 @@ namespace Saherator::Tests
         // disable book moves for the search tests and keep the loaded book
         OpeningBook::set_enabled(false);
         suite.test("mate, stalemate, repetition and 50-move draws", terminal_positions);
+        suite.test("stalemate before pruning cutoffs", stalemate_pruning);
         suite.test("alpha-beta bounds and new game reset", search_bounds);
         suite.test("ProbCut bounds and board restoration", probcut);
         suite.test("tactics, quiescence, forced move and early stop", tactics);

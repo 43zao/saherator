@@ -31,10 +31,12 @@ namespace Saherator::Eval
     //   |score| >= MATE_BOUND : forced mate
     //   |score| >= TB_BOUND   : tablebase win/loss (or mate)
 
-    constexpr int MATE_BOUND = MATE_SCORE - 1000;
+    constexpr int MATE_BOUND = MATE_SCORE - Board::MAX_PLY;
     constexpr int TB_WIN_SCORE = MATE_SCORE - 2000;
-    constexpr int TB_BOUND = TB_WIN_SCORE - 1000;
+    constexpr int TB_BOUND = TB_WIN_SCORE - Board::MAX_PLY;
     constexpr int INF = 32000;
+
+    static_assert(TB_WIN_SCORE < MATE_BOUND);
 
     // MATERIAL VALUES
     // piece order: pawn, knight, bishop, rook, queen, king

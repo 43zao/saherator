@@ -88,6 +88,15 @@ namespace Saherator::Search
         return legal.count == 0 ? -Eval::MATE_SCORE + board.ply : 0;
     }
 
+    // at the recursion limit, resolve terminal positions without making another move
+    static int limit_score(const Board &board, bool inCheck)
+    {
+        MoveGen::MoveList legal;
+        Attacks::generate_legal_fast(board, legal);
+        if (legal.count == 0) return inCheck ? -Eval::MATE_SCORE + board.ply : 0;
+        return Eval::evaluate(board);
+    }
+
     // one repetition within the search tree counts as a draw
     // positions before the root require threefold repetition
     bool SearchWorker::is_repetition(const Board &board) const
@@ -151,7 +160,7 @@ namespace Saherator::Search
         int made = 0;
         Move move = first;
 
-        while (move != 0 && count < maxLen && board.ply < Board::MAX_PLY - 4)
+        while (move != 0 && count < maxLen && board.ply < Board::MAX_PLY)
         {
             MoveGen::MoveList legal;
             Attacks::generate_legal_fast(board, legal);
@@ -195,14 +204,14 @@ namespace Saherator::Search
 
         const int ply = board.ply;
 
-        if (ply >= Board::MAX_PLY - 2 || ply - state.rootPly >= MAX_SEARCH_PLY)
-            return Eval::evaluate(board);
-
         if (is_repetition(board)) return 0;
 
         const bool inCheck = Attacks::is_in_check(board);
 
         if (is_50_move_draw(board)) return fifty_move_score(board, inCheck);
+
+        if (ply >= Board::MAX_PLY - 2 || ply - state.rootPly >= MAX_SEARCH_PLY)
+            return limit_score(board, inCheck);
 
         // transposition table probe
 
@@ -371,16 +380,14 @@ namespace Saherator::Search
         const int searchPly = ply - state.rootPly;
         const bool pvNode = (beta - alpha) > 1;
 
-        if (ply >= Board::MAX_PLY - 2 || searchPly >= MAX_SEARCH_PLY)
-        {
-            return Eval::evaluate(board);
-        }
-
         if (is_repetition(board)) return 0;
 
         const bool inCheck = Attacks::is_in_check(board);
 
         if (is_50_move_draw(board)) return fifty_move_score(board, inCheck);
+
+        if (ply >= Board::MAX_PLY - 2 || searchPly >= MAX_SEARCH_PLY)
+            return limit_score(board, inCheck);
 
         // mate distance pruning
         alpha = std::max(alpha, -Eval::MATE_SCORE + ply);
@@ -443,6 +450,8 @@ namespace Saherator::Search
             std::abs(beta) < Eval::TB_BOUND &&
             staticEval - RFP_MARGIN * depth >= beta)
         {
+            // pruning precedes move generation, so rule out stalemate first
+            if (Attacks::is_stalemate(board)) return 0;
             return staticEval - RFP_MARGIN * depth;
         }
 
@@ -462,7 +471,11 @@ namespace Saherator::Search
 
             if (control.stopped()) return 0;
 
-            if (score >= beta) return score >= Eval::TB_BOUND ? beta : score;
+            if (score >= beta)
+            {
+                if (Attacks::is_stalemate(board)) return 0;
+                return score >= Eval::TB_BOUND ? beta : score;
+            }
         }
 
         Ordering::StagedMoves moves;

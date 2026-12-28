@@ -83,9 +83,9 @@ Both scans and `pop_lsb()` require a nonzero bitboard. The scans and population 
 
 Moves are fully reversible through `Board::undoStack`, which holds 1,024 `Undo` entries.
 
-Each entry saves the previous Zobrist key, move, moving piece, captured piece, castling rights, en passant target and halfmove clock.
+Each entry saves the previous Zobrist key, move, moving piece, captured piece, castling rights, en passant target, halfmove clock and fullmove number.
 
-The halfmove clock is reset by pawn moves, captures and promotions (including quiet promotions).
+The halfmove clock resets on pawn moves, captures and promotions. The fullmove number advances after Black moves. The halfmove clock stops at 255 and the fullmove number at 65,535. Undo restores both counters, including after a null move.
 
 Search, perft and the reference move generator use `make_move()` and `unmake_move()` to traverse the tree.
 
@@ -201,6 +201,20 @@ The fast generator applies pin rays, check masks and precomputed attack data bef
 
 En passant needs a separate king safety check. `ep_legal()` removes both pawns from their original squares, places the capturing pawn on the target and tests attacks against the king using the resulting occupancy. This also handles captures that remove a checking pawn.
 
+#### Staged Move Generation
+
+```cpp
+bool is_legal(const Board &board, Move move);
+void generate_tactical(const Board &board, GenState &st, MoveGen::MoveList &list);
+void append_quiets(const Board &board, GenState &st, MoveGen::MoveList &list);
+void append_quiet_checks(const Board &board, GenState &st, MoveGen::MoveList &list);
+int retain_quiet_checks(const Board &board, Move *moves, int count);
+```
+
+`is_legal()` validates a single packed move, including its piece, capture and flag fields. Castling uses the king generator with ordinary king destinations masked out.
+
+`generate_tactical()` clears the list, generates captures and all promotions, and saves the checks and pins in `st`. For the same position, `append_quiets()` adds the remaining legal moves, including castling. Outside check, the picker can instead use `append_quiet_checks()` to add only checking quiet moves. If the quiet list already exists, `retain_quiet_checks()` filters the supplied range in place and returns the number kept.
+
 #### Captures and Promotions
 
 ```cpp
@@ -285,13 +299,13 @@ If a move cannot be matched against the legal move list, `parse_move()` returns 
 
 ### Self-Tests and Benchmarks
 
-Send `test` to stop any current search or perft and run the suite synchronously. It checks startup tables, board state and undo, move generation, perft statistics, evaluation, SEE, ordering, transposition tables, time controls, search, Lazy SMP, Polyglot and Syzygy. The tests use private boards, workers and hash tables. They temporarily disable book moves during search and restore the original `OwnBook` setting.
+Send `test` to stop any current search or perft and run the suite synchronously. It checks startup tables, board state and undo, move generation, perft statistics, evaluation, SEE, ordering, transposition tables, time controls, search, Lazy SMP, Polyglot and Syzygy. Regression tests cover staged move coverage, quiet checks, ProbCut bounds and board restoration, stalemate before pruning cutoffs, and score conversion at the undo stack limit. The tests use private boards, workers and hash tables. They temporarily disable book moves during search and restore the original `OwnBook` setting.
 
 Each group reports `PASS`, `FAIL` or `SKIP`. The last line starts with `info string test PASS` or `info string test FAIL` and gives the counts. A live book probe needs an enabled book with a starting position entry. The live Syzygy test needs KQvK WDL and DTZ files and is skipped when Syzygy is unavailable.
 
 The `info string bench` lines report nodes, elapsed milliseconds and NPS. Perft uses startpos at depth 5 and Kiwipete at depth 4. The search benchmark uses three positions at depth 10 with one thread and a fresh 4 MB hash table for each position. Speed is informational and varies with hardware and system load.
 
-To also check the UCI process, run `python3 tests/test_uci.py /path/to/Saherator`. This standard-library script runs the built-in suite, checks protocol responses, rejected commands, position preservation and cancellation, and exits with a nonzero status on failure.
+To also check the UCI process, run `python3 tests/test_uci.py /path/to/Saherator`. This standard-library script runs the built-in suite, checks protocol responses, mate reporting in long games, rejected commands, position preservation and cancellation, and exits with a nonzero status on failure.
 
 ### Perft
 
@@ -635,7 +649,7 @@ SearchResult find_best_move(Board &board, int maxDepth = MAX_SEARCH_DEPTH,
                             HelperPool *pool = nullptr);
 ```
 
-`MAX_SEARCH_DEPTH` (64) is the default iteration limit and the largest accepted `go depth` value. Recursive search separately guards against reaching 200 plies from the root or exhausting the board history.
+`MAX_SEARCH_DEPTH` (64) is the default iteration limit and the largest accepted `go depth` value. At 200 plies from the root or with two or fewer undo slots left, recursive search checks for terminal positions before falling back to static evaluation.
 
 The worker follows this sequence.
 
@@ -669,8 +683,8 @@ int negamax(Board &board, int depth, int alpha, int beta);
 `negamax()` calls `search_node()` with null moves enabled. Each regular search node follows this sequence.
 
 1. `depth <= 0` goes straight to quiescence.
-2. Guards against exceeding the board history or search ply limits.
-3. Repetition and 50-move draw checks.
+2. Repetition and 50-move draw checks.
+3. At the board history or search ply limit, resolve mate and stalemate before using static evaluation.
 4. Mate distance pruning.
 5. Transposition table probe.
 6. Tablebase probe.
@@ -759,13 +773,15 @@ Mate and tablebase scores are stored relative to the node and converted back whe
 
 ### Move Ordering
 
-Below the root, `Ordering::MovePicker` checks the hash move with `Attacks::is_legal()`. Unless [ProbCut](#probcut) has already generated the tactical list, a hash cutoff avoids move generation entirely. If search continues, `generate_tactical()` generates captures and all promotions. The picker saves losing captures and underpromotions for last and checks each killer individually.
+In regular search below the root, `Ordering::MovePicker` validates the hash move with `Attacks::is_legal()`. A hash cutoff usually saves tactical and quiet generation. Castling validation checks the available castles, and [ProbCut](#probcut) can prepare the tactical list before the picker runs.
 
-Only when search needs the remaining quiet moves does `append_quiets()` reuse the tactical stage’s checks and pins. The picker skips previously returned moves before scoring the quiets. Equal scores can produce a different order from picking out of a full list.
+If search continues, the picker generates captures and promotions or reuses the list from ProbCut. It defers losing captures and underpromotions. Normally it checks each killer individually before generating the remaining quiet moves. When pruning limits quiets to checks, the picker bypasses any remaining killer slots. Checking killers remain eligible through the quiet check generator.
+
+The [quiet generators](#staged-move-generation) reuse the tactical stage’s checks and pins. The picker skips previously returned moves before scoring quiets. Equal scores can produce a different order from picking out of a full list.
 
 Root search reuses its full legal list. Quiescence supplies captures and promotions, or all legal evasions when in check.
 
-At the root and in regular search, the picker tries moves in this order.
+Before pruning, the root and regular search use this order.
 
 1. transposition table move
 2. queen promotions (capturing a pawn ties with a quiet queen promotion)
@@ -777,7 +793,7 @@ At the root and in regular search, the picker tries moves in this order.
 
 At the root, the previous iteration’s best move takes priority over the TT move. For ordinary captures, the base score combines SEE gain with a preference for the most valuable victim and least valuable attacker (MVV-LVA). [Capture history](#capture-history) adjusts the order within each group. The picker keeps the original score for [SEE pruning](#main-search-see-pruning).
 
-Below the root, the picker initially scores each ordinary capture using the victim’s value as an upper bound on SEE gain. The opponent can always decline a recapture. When a capture reaches the front of the list, the picker computes its exact SEE once. Losing captures move to the deferred group. If the score falls but the exchange remains nonnegative, the picker compares the updated score against the remaining bounds. A cutoff can therefore save SEE work on lower-ranked captures. The root still scores its full list.
+In regular search below the root, the picker initially scores each ordinary non-hash capture using the victim’s value as an upper bound on SEE gain. The opponent can always decline a recapture. When a capture reaches the front of the list, the picker computes its exact SEE once. Losing captures move to the deferred group. If the score falls but the exchange remains nonnegative, the picker compares the updated score against the remaining bounds. A cutoff can therefore save SEE work on lower-ranked captures. The root scores all remaining captures when it reaches the tactical stage.
 
 Quiescence skips killers and uses `see_ge(board, move, 0)` for ordinary non-hash captures. Winning and equal captures form one group, losing captures another. MVV-LVA and capture history order each group.
 
@@ -811,7 +827,7 @@ Each ply stores up to two quiet moves that caused beta cutoffs. Captures and pro
 
 ### Reverse Futility Pruning
 
-At non-PV nodes outside check, search can return early at depth 6 or less when `abs(beta) < Eval::TB_BOUND`. If `staticEval - 100 * depth >= beta`, it returns `staticEval - 100 * depth`.
+At non-PV nodes outside check, search can return early at depth 6 or less when `abs(beta) < Eval::TB_BOUND`. If `staticEval - 100 * depth >= beta`, search checks for stalemate. It returns zero for stalemate and `staticEval - 100 * depth` otherwise.
 
 ### Null Move Pruning
 
@@ -819,13 +835,13 @@ Applied in non-PV, non-check nodes with depth 3 or more, when beta is outside th
 
 The reduction is `3 + depth / 4 + min((eval - beta) / 200, 3)`.
 
-If the null move search still fails high, the node is cut off. A mate or tablebase score is never returned from a null move search (beta is returned instead). Two null moves in a row are not allowed.
+After a null move fails high, search checks the original position for stalemate and returns zero if there are no legal moves. Otherwise it accepts the cutoff. A mate or tablebase score is never returned from a null move search (beta is returned instead). Two null moves in a row are not allowed.
 
 ### ProbCut
 
 At non-PV nodes outside check with at least five plies left, search tries a raised threshold of `beta + 180` cp. The absolute value of beta must be more than 180 cp below the tablebase bound. A TT exact score or upper bound below the threshold at depth `depth - 3` or greater suppresses the probe.
 
-Captures and promotions must pass `see_ge` with a minimum gain of `threshold - staticEval`. A candidate must reach the threshold in quiescence and again in a null-window search at child depth `depth - 4`. Success stores a lower bound at parent depth `depth - 3` and returns beta. Otherwise regular search reuses the tactical list and its check and pin information.
+Captures and promotions must pass `see_ge` with a minimum gain of `threshold - staticEval`. A candidate must reach the threshold in quiescence and again in a null-window search at child depth `depth - 4`. Success returns beta and attempts to store the raised threshold as a lower bound at parent depth `depth - 3`. A deeper entry for the same position takes precedence. Otherwise regular search reuses the tactical list and its check and pin information.
 
 ### Internal Iterative Reduction
 
@@ -881,7 +897,7 @@ The [Zobrist key](#zobrist-hashing) distinguishes an en passant target only when
 
 ### Mate and Tablebase Scores
 
-Mate scores are stored as large bounded values and adjusted by `board.ply` so that faster mates are preferred. Tablebase wins and losses use a slightly lower base value, also adjusted by ply.
+Mate scores are stored as large bounded values and adjusted by `board.ply` so that faster mates are preferred. Tablebase wins and losses use a slightly lower base value, also adjusted by ply. The mate and tablebase thresholds each reserve `Board::MAX_PLY` plies below their respective base scores so both remain recognizable through the last undo slot.
 
 UCI reports forced mates in moves relative to the root as `score mate N`. Other scores use `score cp N`.
 
