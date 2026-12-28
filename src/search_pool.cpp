@@ -51,7 +51,7 @@ namespace Saherator::Search
 
     void HelperPool::clear_history()
     {
-        for (auto &helper : helpers) helper->worker.state.history.clear();
+        for (auto &helper : helpers) helper->worker.state.clear_history();
     }
 
     void HelperPool::start(const Board &board, const MoveGen::MoveList &moves, int depth)

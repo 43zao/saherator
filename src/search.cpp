@@ -64,7 +64,7 @@ namespace Saherator::Search
     void SearchWorker::new_game()
     {
         table.clear();
-        state.history.clear();
+        state.clear_history();
     }
 
     // =========================================
@@ -248,7 +248,7 @@ namespace Saherator::Search
             // check for stalemate before the stand-pat cutoff
             if (Attacks::is_stalemate(board)) return 0;
 
-            standPat = Eval::evaluate(board);
+            standPat = Eval::evaluate(board) + state.correction.get(board);
             bestScore = standPat;
 
             if (standPat >= beta) return standPat;
@@ -395,12 +395,14 @@ namespace Saherator::Search
 
         // static evaluation (never computed in check)
 
+        int rawEval = NO_EVAL;
         int staticEval = NO_EVAL;
         bool improving = false;
 
         if (!inCheck)
         {
-            staticEval = Eval::evaluate(board);
+            rawEval = Eval::evaluate(board);
+            staticEval = rawEval + state.correction.get(board);
             state.evalStack[ply] = staticEval;
             improving = searchPly >= 2 &&
                         state.evalStack[ply - 2] != NO_EVAL &&
@@ -462,6 +464,8 @@ namespace Saherator::Search
         Move quietsSearched[64];
         int quietCount = 0;
         int quietSeen = 0;
+        Move capturesSearched[32];
+        int captureCount = 0;
 
         for (int i = 0; i < moves.count; i++)
         {
@@ -590,16 +594,31 @@ namespace Saherator::Search
                 {
                     state.history.record_cutoff(us, ply, move, depth, quietsSearched, quietCount, rows);
                 }
+                else if (!isPromo)
+                {
+                    state.history.record_capture_cutoff(move, depth, capturesSearched, captureCount);
+                }
 
                 break;
             }
 
             if (!tactical && quietCount < 64) quietsSearched[quietCount++] = move;
+            if (isCapture && !isPromo && captureCount < 32) capturesSearched[captureCount++] = move;
         }
 
         TT::TTFlag flag = TT::TT_EXACT;
         if (bestScore <= originalAlpha) flag = TT::TT_ALPHA;
         else if (bestScore >= beta) flag = TT::TT_BETA;
+
+        // update pawn correction history only for quiet best moves
+        // an upper bound must be below the corrected eval, a lower bound above it
+        if (!inCheck && bestMove && move_captured(bestMove) == EMPTY &&
+            !(move_flags(bestMove) & MF_PROMO) && std::abs(bestScore) < Eval::TB_BOUND &&
+            (flag != TT::TT_ALPHA || bestScore < staticEval) &&
+            (flag != TT::TT_BETA || bestScore > staticEval))
+        {
+            state.correction.update(board, depth, bestScore - rawEval);
+        }
 
         table.store(board.zobrist, depth, TT::score_to_tt(bestScore, ply), flag,
                     flag == TT::TT_ALPHA ? 0 : bestMove);

@@ -11,7 +11,8 @@
 // Alpha-beta pruning negamax search with principal variation search
 // Iterative deepening with aspiration windows and optional Lazy SMP
 // Transposition table (2-way buckets, depth and generation aging)
-// Staged move ordering: TT move, SEE with MVV-LVA, killers, quiet and continuation history
+// Staged move ordering: TT move, SEE with MVV-LVA, killers, quiet, continuation and capture history
+// Pawn correction history in main search and quiescence
 // Quiescence search with promotions, check evasions, stalemate detection, SEE and delta pruning
 // Shallow SEE pruning of losing captures outside the principal variation
 // Late move reductions, late move pruning, history pruning, futility pruning

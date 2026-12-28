@@ -1,6 +1,6 @@
 # Šaherator
 
-A bitboard-based chess engine written from scratch in C++.
+A bitboard-based chess engine written from scratch in C++17.
 
 Built with passion as a learning project that connects my career with my favorite pastime. :]
 
@@ -10,13 +10,21 @@ Built with passion as a learning project that connects my career with my favorit
 
 ## Features
 
-- Fast legal and pseudo-legal move generation
-- Capture-only move generation
-- Magic bitboards
-- Flawless perft
-- UCI support (including mate scores and PV output)
-- Alpha-beta pruning negamax search with principal variation search
-- Staged move ordering (TT move, SEE with MVV-LVA, killers, quiet and continuation history)
+### Move generation and evaluation
+
+- Legal, pseudo-legal and capture-only move generation with magic bitboards
+- Perft with a breakdown by root move and detailed move statistics
+- Tapered evaluation with Texel-tuned piece-square tables and positional weights refined after depth-10 self-play
+  - Material and piece-square tables for the middlegame and endgame
+  - King shelter and attack pressure
+  - Pawn structure and passed pawns
+  - Safe mobility, minor-piece outposts, rook activity and the bishop pair
+
+### Search
+
+- Iterative deepening with aspiration windows
+- Negamax with alpha-beta pruning and principal variation search (PVS)
+- Staged move ordering (TT move, SEE with MVV-LVA, killers, quiet, continuation and capture history)
 - Late move reductions (log-based table), late move pruning and history pruning
 - Reverse futility, futility and null move pruning
 - Internal iterative reduction and mate distance pruning
@@ -24,15 +32,13 @@ Built with passion as a learning project that connects my career with my favorit
 - Static exchange evaluation (SEE) for capture ordering and pruning in main search and quiescence
 - Quiescence search with promotions, check evasions, stalemate detection and delta pruning
 - Dynamically allocated transposition table with 2-way buckets and generation aging
-- Aspiration windows
-- Tapered evaluation with Texel-tuned piece-square tables and positional weights refined after depth-10 self-play
-  - Material and piece-square tables for the middlegame and endgame
-  - King shelter and attack pressure
-  - Pawn structure and passed pawns
-  - Safe mobility, minor-piece outposts, rook activity and the bishop pair
-- Iterative deepening
+- [Pawn correction history](docs/documentation.md#pawn-correction-history) in main search and quiescence
 - Lazy SMP with up to 64 search threads and a shared transposition table
-- Time management (separate soft and hard limits, scaled by search stability)
+
+### UCI, time controls and external resources
+
+- UCI support with mate scores and principal variation output
+- Time management with a hard deadline and a soft deadline that adapts to search stability
 - Pondering
 - Weighted Polyglot opening book
 - Syzygy endgame tablebase probing
@@ -62,11 +68,28 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
 ```
 
-Local GCC and Clang Release builds use `-march=native` and link-time optimization by default. To build for another CPU, add `-DSAHERATOR_NATIVE_OPTIMIZATION=OFF` to the first command. This is also how the release workflow builds the downloadable binaries.
+Local GCC and Clang Release builds use `-march=native` and link-time optimization by default. To disable both for a portable build, add `-DSAHERATOR_NATIVE_OPTIMIZATION=OFF` to the first command. This is also how the release workflow builds the downloadable binaries.
 
 For example, tag `v1.2.3` produces `Saherator-v1.2.3-linux-x64` and `Saherator-v1.2.3-windows-x64.exe`. Both report `id name Saherator v1.2.3` over UCI. Local builds keep the executable name `Saherator` and use the Git description at CMake configure time, falling back to `dev` without Git metadata. Set `-DSAHERATOR_VERSION=v1.2.3` to supply a version explicitly.
 
 The default build embeds `opening-book/komodo.bin`. You only need the file at build time. Syzygy tablebases stay external.
+
+## Running the engine
+
+Select the executable in a UCI-compatible GUI or start it from a terminal. With the build commands above, run `./build/Saherator` on Linux or `.\build\Release\Saherator.exe` in PowerShell with the Visual Studio generator.
+
+For a short search, enter these commands one at a time in the engine console.
+
+```text
+uci
+setoption name OwnBook value false
+isready
+ucinewgame
+position startpos moves e2e4 e7e5
+go depth 10
+```
+
+Wait for `uciok` after `uci` and `readyok` after `isready`. Disabling the book forces a search even if the opening is in the book. Wait for `bestmove` before sending `quit`.
 
 ## UCI options
 
@@ -106,7 +129,7 @@ cmake -S . -B build-embedded \
 cmake --build build-embedded --config Release
 ```
 
-To load the book at runtime, configure with `-DSAHERATOR_EMBED_OPENING_BOOK=OFF`. In that build, `BookFile` defaults to `opening-book/komodo.bin`. Set `OwnBook` to `false` to disable book moves in either build.
+To build without an embedded book, configure with `-DSAHERATOR_EMBED_OPENING_BOOK=OFF`. In that build, `BookFile` defaults to `opening-book/komodo.bin`. Set `OwnBook` to `false` to disable book moves in either build.
 
 For the file format, runtime configuration, and supported UCI options, see [Opening book support](docs/documentation.md#opening-book-support).
 
@@ -119,9 +142,9 @@ Use `go perft 5` for a move-by-move divide of the current position. The engine s
 ## Roadmap
 
 - Tuning of pruning and reduction margins (SPRT)
-- Recapture, passed pawn extensions
+- Extensions for recaptures and passed pawn pushes
 - Aspiration window tuning
-- Incremental cached evaluations
+- Incremental evaluation and caching
 - Staged move generation
 
 ## Documentation

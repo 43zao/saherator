@@ -7,7 +7,7 @@
 #include <vector>
 
 // Selects moves in stages so an early cutoff can skip scoring the rest.
-// Uses the hash move, SEE, killer moves, quiet history and continuation history.
+// Uses the hash move, SEE, killer moves, quiet, continuation and capture history.
 
 namespace Saherator::Ordering
 {
@@ -25,6 +25,7 @@ namespace Saherator::Ordering
 
     constexpr int SEE_WEIGHT = 50;
     constexpr int VICTIM_WEIGHT = 10;
+    constexpr int CAPTURE_HISTORY_DIVISOR = 8;
     constexpr int HISTORY_LIMIT = 16384;
     constexpr int HISTORY_MAX_BONUS = 1600;
 
@@ -51,6 +52,7 @@ namespace Saherator::Ordering
     {
         Move killers[Board::MAX_PLY][2]{};
         int quiet[2][64][64]{};
+        S16 capture[12][64][6]{};   // moving piece, destination, captured piece type
 
         // heap storage keeps the per-worker table off the search thread's stack
         std::vector<S16> continuation = std::vector<S16>(PIECE_SQUARES * PIECE_SQUARES);
@@ -73,6 +75,14 @@ namespace Saherator::Ordering
         void begin_search();
         void record_cutoff(Color side, int ply, Move move, int depth,
                            const Move *tried, int count, Continuations rows = {});
+
+        void record_capture_cutoff(Move move, int depth, const Move *tried, int count);
+
+        // only for captures without promotion
+        int capture_score(Move move) const
+        {
+            return capture[move_piece(move)][move_to(move)][move_captured(move) % 6];
+        }
 
         int score(Color side, Move move, Continuations rows = {}) const
         {
@@ -106,6 +116,18 @@ namespace Saherator::Ordering
             if (rows.two) update_history(rows.two[i], bonus);
             if (rows.four) update_history(rows.four[i], bonus);
         };
+        const int bonus = std::min(depth * depth, HISTORY_MAX_BONUS);
+        update(move, bonus);
+        for (int i = 0; i < count; ++i) update(tried[i], -bonus);
+    }
+
+    inline void History::record_capture_cutoff(Move move, int depth, const Move *tried, int count)
+    {
+        auto update = [&](Move m, int bonus)
+        {
+            update_history(capture[move_piece(m)][move_to(m)][move_captured(m) % 6], bonus);
+        };
+
         const int bonus = std::min(depth * depth, HISTORY_MAX_BONUS);
         update(move, bonus);
         for (int i = 0; i < count; ++i) update(tried[i], -bonus);
@@ -170,7 +192,15 @@ namespace Saherator::Ordering
         const History &history;
         Continuations rows;
         Move hash;
-        int scores[MoveGen::MoveList::MAX_MOVES];
+        // keep the original score for SEE pruning
+        // history can change while searching earlier moves
+        struct MoveScore
+        {
+            int order;
+            int raw;
+        };
+
+        MoveScore scores[MoveGen::MoveList::MAX_MOVES];
         int index = 0;
         int end = 0;
         int quietEnd;
@@ -182,7 +212,7 @@ namespace Saherator::Ordering
             {
                 if (list.moves[i] != move) continue;
                 std::swap(list.moves[index], list.moves[i]);
-                scores[index++] = score;
+                scores[index++] = {score, score};
                 return true;
             }
             return false;
@@ -203,16 +233,20 @@ namespace Saherator::Ordering
                     continue;
                 }
                 const int value = tactical_score<Quiescent>(board, move);
+                const int bonus = (move_flags(move) & MF_PROMO) ? 0 :
+                                  history.capture_score(move) / CAPTURE_HISTORY_DIVISOR;
+                const MoveScore score{value + bonus, value};
+
                 if (value >= 0)
                 {
                     std::swap(list.moves[i], list.moves[end]);
                     ++i;
-                    scores[end++] = value;
+                    scores[end++] = score;
                 }
                 else
                 {
                     std::swap(list.moves[i], list.moves[--quietEnd]);
-                    scores[quietEnd] = value;
+                    scores[quietEnd] = score;
                 }
             }
         }
@@ -223,7 +257,7 @@ namespace Saherator::Ordering
             : board(position), list(moves), history(moveHistory), rows(context), hash(hashMove),
               quietEnd(moves.count) {}
 
-        int score() const { return scores[index - 1]; }
+        int score() const { return scores[index - 1].raw; }
 
         Move next()
         {
@@ -233,7 +267,7 @@ namespace Saherator::Ordering
                 {
                     int best = index;
                     for (int i = index + 1; i < end; ++i)
-                        if (scores[i] > scores[best]) best = i;
+                        if (scores[i].order > scores[best].order) best = i;
                     std::swap(list.moves[index], list.moves[best]);
                     std::swap(scores[index], scores[best]);
                     return list.moves[index++];
@@ -259,7 +293,10 @@ namespace Saherator::Ordering
                     break;
                 case Stage::Quiets:
                     for (int i = index; i < quietEnd; ++i)
-                        scores[i] = history.score(board.stm, list.moves[i], rows);
+                    {
+                        const int value = history.score(board.stm, list.moves[i], rows);
+                        scores[i] = {value, value};
+                    }
                     end = quietEnd;
                     stage = Stage::Bad;
                     break;
