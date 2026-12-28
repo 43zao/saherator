@@ -4,9 +4,6 @@
 
 namespace Saherator::SEE
 {
-    // fixed exchange values, independent of the game phase
-    static constexpr int value[] = {100, 320, 330, 500, 900, 0};
-
     // remaining tracks pieces still on their original squares
     // track the target occupant separately so captured pieces cannot attack again
     static int least_attacker(const Board &board, int target, Color side, U64 remaining)

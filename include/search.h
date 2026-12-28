@@ -11,12 +11,12 @@
 // Alpha-beta pruning negamax search with principal variation search
 // Iterative deepening with aspiration windows and optional Lazy SMP
 // Transposition table (2-way buckets, depth and generation aging)
-// Staged move ordering: TT move, SEE with MVV-LVA, killers, quiet, continuation and capture history
+// Staged move generation and ordering: TT move, SEE with MVV-LVA, killers, quiet, continuation and capture history
 // Pawn correction history in main search and quiescence
 // Quiescence search with promotions, check evasions, stalemate detection, SEE and delta pruning
 // Shallow SEE pruning of losing captures outside the principal variation
 // Late move reductions, late move pruning, history pruning, futility pruning
-// Reverse futility pruning, null move pruning
+// Reverse futility pruning, null move pruning, ProbCut
 // Internal iterative reduction, mate distance pruning
 // Singular extensions (bounded by distance from the root)
 // Syzygy tablebase probing and opening book
@@ -88,7 +88,8 @@ namespace Saherator::Search
         bool is_repetition(const Board &board) const;
         int mate_plies(int score) const;
         int extract_pv(Board &board, Move first, Move *pv, int maxLen) const;
-        bool is_singular(Board &board, const MoveGen::MoveList &moves, int depth, int threshold);
+        bool probcut(Board &board, const MoveGen::MoveList &moves, int depth, int threshold, int staticEval);
+        bool is_singular(Board &board, Move excluded, int depth, int threshold);
         int search_node(Board &board, int depth, int alpha, int beta, bool canNull);
         SearchResult search_root(Board &board, const MoveGen::MoveList &rootMoves,
                                  int depth, int alpha, int beta);

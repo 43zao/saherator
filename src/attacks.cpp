@@ -163,90 +163,33 @@ namespace Saherator::Attacks
         return danger;
     }
 
+    static U64 slider_attackers(const Board &board, int king, Color side, U64 occ)
+    {
+        const int offset = side == WHITE ? W_P : B_P;
+        const U64 queens = board.pieces[offset + W_Q];
+        const U64 bishops = board.pieces[offset + W_B] | queens;
+        const U64 rooks = board.pieces[offset + W_R] | queens;
+        return (MoveGen::get_bishop_attacks(king, occ) & bishops) |
+               (MoveGen::get_rook_attacks(king, occ) & rooks);
+    }
+
     // computes pinned pieces and rays for GenState
     static void compute_pins(const Board &board, GenState &st)
     {
         st.pinned = 0ULL;
 
-        const int directions[8] = { 8, -8, 1, -1, 9, -9, 7, -7 };
+        // look through our own pieces up to the first enemy on each ray
+        U64 pinners = slider_attackers(board, st.kingSq, st.them, st.themOcc);
 
-        for (int d = 0; d < 8; ++d)
+        while (pinners)
         {
-            int dir = directions[d];
+            const int sq = pop_lsb(pinners);
+            const U64 blockers = betweenBB[st.kingSq][sq] & st.usOcc;
+            if (bit_count(blockers) != 1) continue;
 
-            int sq = st.kingSq;
-
-            int candidate = -1;
-
-            while (true)
-            {
-                int next = sq + dir;
-
-                if (next < 0 || next >= 64)
-                    break;
-
-                if (std::abs((next % 8) - (sq % 8)) > 1 &&
-                    (dir == 1 || dir == -1 ||
-                     dir == 9 || dir == -9 ||
-                     dir == 7 || dir == -7))
-                    break;
-
-                sq = next;
-
-                U64 bit = (1ULL << sq);
-
-                if (!(st.occ & bit)) continue;
-
-                if (bit & st.usOcc)
-                {
-                    if (candidate == -1)
-                    {
-                        candidate = sq;
-                    }
-                    else
-                    {
-                        break;
-                    }
-                }
-                else
-                {
-                    int piece = board.piece_at[sq];
-
-                    bool rookLike =
-                        dir == 8 || dir == -8 ||
-                        dir == 1 || dir == -1;
-
-                    bool bishopLike =
-                        dir == 9 || dir == -9 ||
-                        dir == 7 || dir == -7;
-
-                    bool pinner = false;
-
-                    if (rookLike)
-                    {
-                        pinner =
-                            piece == (st.them == WHITE ? W_R : B_R) ||
-                            piece == (st.them == WHITE ? W_Q : B_Q);
-                    }
-
-                    if (bishopLike)
-                    {
-                        pinner = pinner ||
-                                 piece == (st.them == WHITE ? W_B : B_B) ||
-                                 piece == (st.them == WHITE ? W_Q : B_Q);
-                    }
-
-                    if (candidate != -1 && pinner)
-                    {
-                        st.pinned |= (1ULL << candidate);
-
-                        // only initialize pin rays for pinned pieces
-                        st.pinRay[candidate] = lineBB[st.kingSq][sq];
-                    }
-
-                    break;
-                }
-            }
+            // only pinned pieces read their pin ray
+            st.pinned |= blockers;
+            st.pinRay[bit_scan_forward(blockers)] = lineBB[st.kingSq][sq];
         }
     }
 
@@ -287,11 +230,9 @@ namespace Saherator::Attacks
         }
     }
 
-    // computes the full GenState for a board using helper functions
-    static GenState compute_state(const Board &board)
+    // checks and pins are shared by both generation stages
+    static void compute_state(const Board &board, GenState &st)
     {
-        GenState st{};
-
         st.us = board.stm;
         st.them = opposite(st.us);
 
@@ -308,16 +249,11 @@ namespace Saherator::Attacks
             st.occ,
             st.them);
 
-        st.danger = compute_danger(
-            board,
-            st.them,
-            st.kingSq);
+        st.danger = 0;
 
         compute_pins(board, st);
 
         compute_check_mask(board, st);
-
-        return st;
     }
 
     // used for non-king pieces - checks legality using check / pin masks
@@ -337,11 +273,11 @@ namespace Saherator::Attacks
         return true;
     }
 
-    static void generate_king_moves(const Board &board, const GenState &st, MoveGen::MoveList &list)
+    static void generate_king_moves(const Board &board, const GenState &st, U64 targets, MoveGen::MoveList &list)
     {
         int sq = st.kingSq;
 
-        U64 moves = MoveGen::kingAttacks[sq] & ~st.usOcc & ~st.danger;
+        U64 moves = MoveGen::kingAttacks[sq] & targets & ~st.danger;
 
         while (moves)
         {
@@ -447,16 +383,181 @@ namespace Saherator::Attacks
         return (attackers_to(board, kingSq, occ, opposite(board.stm)) & ~victim) == 0;
     }
 
-    // generates all legal moves in the current position
-    // fast due to not having to make actual moves on the board
-    void generate_legal_fast(const Board &board, MoveGen::MoveList &list)
+    static bool legal_castle(const Board &board, Move move)
     {
-        list.clear();
+        GenState st;
+        compute_state(board, st);
+        st.danger = compute_danger(board, st.them, st.kingSq);
+        MoveGen::MoveList kings;
+        generate_king_moves(board, st, 0, kings);
+        for (int i = 0; i < kings.count; ++i)
+            if (kings.moves[i] == move) return true;
+        return false;
+    }
 
-        GenState st = compute_state(board);
+    bool is_legal(const Board &board, Move move)
+    {
+        const int from = move_from(move);
+        const int to = move_to(move);
+        const int piece = board.piece_at[from];
+        const int captured = board.piece_at[to];
+        const Color us = board.stm;
+        const Color them = opposite(us);
+        const U64 target = 1ULL << to;
+        const U64 occ = board.occ[BOTH];
+
+        if (!(board.occ[us] & (1ULL << from)) || (board.occ[us] & target)) return false;
+        if (captured == (them == WHITE ? W_K : B_K)) return false;
+
+        const int king = MoveGen::find_king_sq(board, us);
+        int flags = captured == EMPTY ? 0 : MF_CAPTURE;
+        int placed = piece;
+        switch (piece)
+        {
+        case W_P:
+        case B_P:
+        {
+            const int step = us == WHITE ? 8 : -8;
+            if (MoveGen::pawnAttacks[us][from] & target)
+            {
+                if (to == board.ep)
+                    return move == encode_move(from, to, piece, us == WHITE ? B_P : W_P, MF_EP | MF_CAPTURE) &&
+                           ep_legal(board, from, king);
+                if (captured == EMPTY) return false;
+            }
+            else
+            {
+                if (captured != EMPTY) return false;
+                if (to == from + 2 * step && from / 8 == (us == WHITE ? 1 : 6) &&
+                    board.piece_at[from + step] == EMPTY)
+                    flags |= MF_PAWN2;
+                else if (to != from + step) return false;
+            }
+            if (target & (RANK_1 | RANK_8))
+            {
+                placed = move_piece(move);
+                if (placed < (us == WHITE ? W_N : B_N) || placed > (us == WHITE ? W_Q : B_Q))
+                    return false;
+                flags |= MF_PROMO;
+            }
+            break;
+        }
+        case W_N:
+        case B_N:
+            if (!(MoveGen::knightAttacks[from] & target)) return false;
+            break;
+        case W_B:
+        case B_B:
+            if (!(MoveGen::get_bishop_attacks(from, occ) & target)) return false;
+            break;
+        case W_R:
+        case B_R:
+            if (!(MoveGen::get_rook_attacks(from, occ) & target)) return false;
+            break;
+        case W_Q:
+        case B_Q:
+            if (!((MoveGen::get_bishop_attacks(from, occ) | MoveGen::get_rook_attacks(from, occ)) & target))
+                return false;
+            break;
+        case W_K:
+        case B_K:
+            if (move_flags(move) & MF_CASTLE) return legal_castle(board, move);
+            if (!(MoveGen::kingAttacks[from] & target)) return false;
+            break;
+        default:
+            return false;
+        }
+
+        if (move != encode_move(from, to, placed, captured, flags)) return false;
+
+        // the captured piece still appears in the original piece bitboards
+        const U64 after = (occ & ~(1ULL << from)) | target;
+        return !(attackers_to(board, from == king ? to : king, after, them) & ~target);
+    }
+
+    // direct checks land on an attack ray of the enemy king
+    // a discovered check also needs the blocker to leave the ray
+    struct QuietChecks
+    {
+        int king;
+        U64 direct[6];
+        U64 blockers = 0;
+        U64 sliders = 0;
+
+        explicit QuietChecks(const Board &board)
+        {
+            const Color us = board.stm;
+            const Color them = opposite(us);
+            king = MoveGen::find_king_sq(board, them);
+            const U64 occ = board.occ[BOTH];
+            direct[W_P] = MoveGen::pawnAttacks[them][king];
+            direct[W_N] = MoveGen::knightAttacks[king];
+            direct[W_B] = MoveGen::get_bishop_attacks(king, occ);
+            direct[W_R] = MoveGen::get_rook_attacks(king, occ);
+            direct[W_Q] = direct[W_B] | direct[W_R];
+            direct[W_K] = 0;
+
+            U64 candidates = slider_attackers(board, king, us, board.occ[them]);
+            while (candidates)
+            {
+                const int sq = pop_lsb(candidates);
+                const U64 between = betweenBB[king][sq] & occ;
+                if (bit_count(between) != 1) continue;
+
+                blockers |= between;
+                sliders |= 1ULL << sq;
+            }
+        }
+
+        U64 targets(int piece, int from) const
+        {
+            U64 result = direct[piece % 6];
+            if (blockers & (1ULL << from))
+            {
+                U64 remaining = sliders;
+                while (remaining)
+                {
+                    const U64 ray = betweenBB[king][pop_lsb(remaining)];
+                    if (ray & (1ULL << from)) return result | ~ray;
+                }
+            }
+            return result;
+        }
+
+        bool gives_check(const Board &board, Move move) const
+        {
+            const int from = move_from(move);
+            const int to = move_to(move);
+            if (!(move_flags(move) & MF_CASTLE))
+                return targets(move_piece(move), from) & (1ULL << to);
+
+            // castling moves two pieces, including the rook that may give check
+            const int rook = to > from ? from + 3 : from - 4;
+            const int destination = (from + to) / 2;
+            const U64 vacated = (1ULL << from) | (1ULL << rook);
+            const U64 occ = (board.occ[BOTH] & ~vacated) | (1ULL << to) | (1ULL << destination);
+            return (MoveGen::get_rook_attacks(king, occ) & (1ULL << destination)) ||
+                   (attackers_to(board, king, occ, board.stm) & ~vacated);
+        }
+    };
+
+    template<bool QuietOnly, bool ChecksOnly = false>
+    static void generate_moves(const Board &board, const GenState &st, MoveGen::MoveList &list,
+                               const QuietChecks *checks = nullptr)
+    {
+        const U64 targets = QuietOnly ? ~st.occ : ~st.usOcc;
 
         // king moves are always generated separately
-        generate_king_moves(board, st, list);
+        if constexpr (ChecksOnly)
+        {
+            const int start = list.count;
+            generate_king_moves(board, st, targets & checks->targets(W_K, st.kingSq), list);
+            int kept = start;
+            for (int i = start; i < list.count; ++i)
+                if (checks->gives_check(board, list.moves[i])) list.moves[kept++] = list.moves[i];
+            list.count = kept;
+        }
+        else generate_king_moves(board, st, targets, list);
 
         // double check => only king moves legal
         if (bit_count(st.checkers) >= 2) return;
@@ -481,10 +582,14 @@ namespace Saherator::Attacks
         // =========================================
 
         U64 pawns = board.pieces[pawn];
+        if constexpr (QuietOnly) pawns &= ~(st.us == WHITE ? RANK_7 : RANK_2);
 
         while (pawns)
         {
             int from = pop_lsb(pawns);
+
+            U64 pushes = ~0ULL;
+            if constexpr (ChecksOnly) pushes = checks->targets(pawn, from);
 
             int forward = st.us == WHITE ? 8 : -8;
 
@@ -499,7 +604,7 @@ namespace Saherator::Attacks
                 to < 64 &&
                 board.piece_at[to] == EMPTY)
             {
-                if (move_allowed(st, from, to))
+                if ((pushes & (1ULL << to)) && move_allowed(st, from, to))
                 {
                     if ((to / 8) == promoRank)
                     {
@@ -539,7 +644,7 @@ namespace Saherator::Attacks
                     board.piece_at[to] == EMPTY &&
                     board.piece_at[to2] == EMPTY)
                 {
-                    if (move_allowed(st, from, to2))
+                    if ((pushes & (1ULL << to2)) && move_allowed(st, from, to2))
                     {
                         list.add(
                             encode_move(
@@ -551,6 +656,8 @@ namespace Saherator::Attacks
                     }
                 }
             }
+
+            if constexpr (QuietOnly) continue;
 
             // captures
             U64 caps = MoveGen::pawnAttacks[st.us][from] & st.themOcc;
@@ -624,11 +731,13 @@ namespace Saherator::Attacks
         while (knights)
         {
             int from = pop_lsb(knights);
+            U64 destinations = targets;
+            if constexpr (ChecksOnly) destinations &= checks->targets(knight, from);
 
             // pinned knight cannot move
             if (st.pinned & (1ULL << from)) continue;
 
-            U64 moves = MoveGen::knightAttacks[from] & ~st.usOcc & st.checkMask;
+            U64 moves = MoveGen::knightAttacks[from] & destinations & st.checkMask;
 
             while (moves)
             {
@@ -657,8 +766,10 @@ namespace Saherator::Attacks
         while (bishops)
         {
             int from = pop_lsb(bishops);
+            U64 destinations = targets;
+            if constexpr (ChecksOnly) destinations &= checks->targets(bishop, from);
 
-            U64 moves = MoveGen::get_bishop_attacks(from, st.occ) & ~st.usOcc & st.checkMask;
+            U64 moves = MoveGen::get_bishop_attacks(from, st.occ) & destinations & st.checkMask;
 
             if (st.pinned & (1ULL << from)) moves &= st.pinRay[from];
 
@@ -689,8 +800,10 @@ namespace Saherator::Attacks
         while (rooks)
         {
             int from = pop_lsb(rooks);
+            U64 destinations = targets;
+            if constexpr (ChecksOnly) destinations &= checks->targets(rook, from);
 
-            U64 moves = MoveGen::get_rook_attacks(from, st.occ) & ~st.usOcc & st.checkMask;
+            U64 moves = MoveGen::get_rook_attacks(from, st.occ) & destinations & st.checkMask;
 
             if (st.pinned & (1ULL << from)) moves &= st.pinRay[from];
 
@@ -721,11 +834,13 @@ namespace Saherator::Attacks
         while (queens)
         {
             int from = pop_lsb(queens);
+            U64 destinations = targets;
+            if constexpr (ChecksOnly) destinations &= checks->targets(queen, from);
 
             U64 moves =
                 (MoveGen::get_bishop_attacks(from, st.occ) |
                  MoveGen::get_rook_attacks(from, st.occ)) &
-                ~st.usOcc & st.checkMask;
+                destinations & st.checkMask;
 
             if (st.pinned & (1ULL << from)) moves &= st.pinRay[from];
 
@@ -746,6 +861,39 @@ namespace Saherator::Attacks
                             : 0));
             }
         }
+    }
+
+    void generate_legal_fast(const Board &board, MoveGen::MoveList &list)
+    {
+        GenState st;
+        compute_state(board, st);
+        st.danger = compute_danger(board, st.them, st.kingSq);
+        list.clear();
+        generate_moves<false>(board, st, list);
+    }
+
+    void append_quiets(const Board &board, GenState &st, MoveGen::MoveList &list)
+    {
+        st.danger = compute_danger(board, st.them, st.kingSq);
+        generate_moves<true>(board, st, list);
+    }
+
+    void append_quiet_checks(const Board &board, GenState &st, MoveGen::MoveList &list)
+    {
+        const QuietChecks checks(board);
+        const int rights = st.us == WHITE ? CASTLE_WK | CASTLE_WQ : CASTLE_BK | CASTLE_BQ;
+        if ((board.castling & rights) || (checks.blockers & (1ULL << st.kingSq)))
+            st.danger = compute_danger(board, st.them, st.kingSq);
+        generate_moves<true, true>(board, st, list, &checks);
+    }
+
+    int retain_quiet_checks(const Board &board, Move *moves, int count)
+    {
+        const QuietChecks checks(board);
+        int kept = 0;
+        for (int i = 0; i < count; ++i)
+            if (checks.gives_check(board, moves[i])) moves[kept++] = moves[i];
+        return kept;
     }
 
     bool is_stalemate(const Board &board)
@@ -774,12 +922,11 @@ namespace Saherator::Attacks
         return legal.count == 0;
     }
 
-    void generate_captures(const Board &board, MoveGen::MoveList &list,
-                           bool includeQuietPromotions)
+    static void generate_captures(const Board &board, GenState &st, MoveGen::MoveList &list,
+                                  bool includeQuietPromotions)
     {
         list.clear();
-
-        GenState st = compute_state(board);
+        compute_state(board, st);
 
         // =========================================
         // KING CAPTURES
@@ -788,11 +935,14 @@ namespace Saherator::Attacks
         {
             int from = st.kingSq;
 
-            U64 moves = MoveGen::kingAttacks[from] & st.themOcc & ~st.danger;
+            // defer the full danger map until quiet king moves and castling are needed
+            U64 moves = MoveGen::kingAttacks[from] & st.themOcc;
+            const U64 withoutKing = st.occ & ~(1ULL << from);
 
             while (moves)
             {
                 int to = pop_lsb(moves);
+                if (attackers_to(board, to, withoutKing, st.them)) continue;
 
                 list.add(
                     encode_move(
@@ -1025,6 +1175,17 @@ namespace Saherator::Attacks
                         MF_CAPTURE));
             }
         }
+    }
+
+    void generate_captures(const Board &board, MoveGen::MoveList &list, bool includeQuietPromotions)
+    {
+        GenState st;
+        generate_captures(board, st, list, includeQuietPromotions);
+    }
+
+    void generate_tactical(const Board &board, GenState &st, MoveGen::MoveList &list)
+    {
+        generate_captures(board, st, list, true);
     }
 
 } // namespace Saherator::Attacks

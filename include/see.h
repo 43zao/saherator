@@ -7,6 +7,9 @@
 
 namespace Saherator::SEE
 {
+    // fixed exchange values, independent of the game phase
+    inline constexpr int value[] = {100, 320, 330, 500, 900, 0};
+
     // the initial move must be legal; scores are in centipawns for the mover
     int see(const Board &board, Move move);
 

@@ -306,10 +306,73 @@ namespace Saherator::Tests
         return result;
     }
 
+    static void verify_stages(const Board &board, const std::vector<Move> &legalMoves,
+                              Ordering::History &history, Move hash)
+    {
+        Ordering::StagedMoves moves;
+        Ordering::MovePicker<> picker(board, moves, history, hash, history.context(board));
+        std::vector<Move> picked;
+
+        const bool validHash = std::binary_search(legalMoves.begin(), legalMoves.end(), hash);
+        while (const Move move = picker.next())
+        {
+            CHECK(picked.size() < legalMoves.size());
+            if (picked.empty() && validHash)
+            {
+                CHECK(move == hash && picker.score() == Ordering::HASH_MOVE_SCORE);
+                CHECK(moves.list.count == 0);
+            }
+            else if (move_flags(move) & (MF_CAPTURE | MF_PROMO))
+                CHECK(picker.score() == Ordering::tactical_score<false>(board, move));
+
+            picked.push_back(move);
+        }
+
+        CHECK(!picker.next());
+        std::sort(picked.begin(), picked.end());
+        CHECK(picked == legalMoves);
+    }
+
+    // compare both quiet pruning paths with making each move on the board
+    static void verify_quiet_checks(Board &board, const std::vector<Move> &moves, Ordering::History &history)
+    {
+        if (Attacks::is_in_check(board)) return;
+        std::vector<Move> expected;
+        for (Move move : moves)
+        {
+            board.make_move(move);
+            if ((move_flags(move) & (MF_CAPTURE | MF_PROMO)) || Attacks::is_in_check(board))
+                expected.push_back(move);
+            board.unmake_move();
+        }
+
+        for (int limit : {0, 1, 4})
+        {
+            Ordering::StagedMoves staged;
+            Ordering::MovePicker<> picker(board, staged, history, 0);
+            auto remaining = expected;
+            int quiet = 0;
+            while (true)
+            {
+                if (quiet >= limit) picker.skip_nonchecking_quiets();
+                const Move move = picker.next();
+                if (!move) break;
+
+                const auto it = std::find(remaining.begin(), remaining.end(), move);
+                if (it != remaining.end()) remaining.erase(it);
+                else CHECK(quiet < limit && !(move_flags(move) & (MF_CAPTURE | MF_PROMO)));
+
+                if (!(move_flags(move) & (MF_CAPTURE | MF_PROMO))) ++quiet;
+            }
+            CHECK(remaining.empty());
+        }
+    }
+
     static void move_generation()
     {
         // use a fixed seed to reproduce the same move sequences
         std::mt19937 rng(43);
+        Ordering::History history;
 
         for (const char *fen : {STARTFEN, KIWIPETE, EP, PINNED_EP, PROMOTION, CASTLES, STALEMATE, MATE})
         {
@@ -336,9 +399,21 @@ namespace Saherator::Tests
                     if (expected != sorted(captures)) throw std::runtime_error("capture mismatch in " + b.to_fen());
                 }
 
+                // compare single-move validation with the reference generator
+                MoveGen::MoveList candidates;
+                MoveGen::generate_pseudo_legal(b, candidates);
+                for (int i = 0; i < candidates.count; ++i)
+                {
+                    const Move move = candidates.moves[i];
+                    CHECK(Attacks::is_legal(b, move) == std::binary_search(moves.begin(), moves.end(), move));
+                }
+
+                verify_stages(b, moves, history, 0);
+                verify_quiet_checks(b, moves, history);
                 if (moves.empty()) break;
                 path.push_back(b.to_fen());
                 const Move m = moves[rng() % moves.size()];
+                verify_stages(b, moves, history, m);
                 CHECK(legal(b, move_to_string(m)) == m);
                 b.make_move(m);
                 verify(b, b.to_fen(), ply + 1);
@@ -409,6 +484,52 @@ namespace Saherator::Tests
 
             for (int t : {c.gain - 1, c.gain, c.gain + 1, 0})
                 CHECK(SEE::see_ge(b, m, t) == (c.gain >= t));
+        }
+    }
+
+    static void staged_generation()
+    {
+        Ordering::History history;
+        const Board start = position();
+        const Move first = legal(start, "e2e4");
+        const Move second = legal(start, "g1f3");
+        history.killers[0][0] = first;
+        history.killers[0][1] = second;
+
+        // both killers can cut off before generating the quiet list
+        Ordering::StagedMoves moves;
+        Ordering::MovePicker<> picker(start, moves, history, 0);
+        CHECK(picker.next() == first && picker.score() == Ordering::FIRST_KILLER_SCORE);
+        CHECK(picker.next() == second && picker.score() == Ordering::SECOND_KILLER_SCORE);
+        CHECK(moves.list.count == 0);
+
+        MoveGen::MoveList all;
+        Attacks::generate_legal_fast(start, all);
+        verify_stages(start, sorted(all), history, first);
+        history.killers[0][1] = first;
+        verify_stages(start, sorted(all), history, second);
+
+        // blocked slider, missing double-push flag and castling through check
+        CHECK(!Attacks::is_legal(start, encode_move(0, 16, W_R, EMPTY, 0)));
+        CHECK(!Attacks::is_legal(start, encode_move(12, 28, W_P, EMPTY, 0)));
+        CHECK(!Attacks::is_legal(position("k4r2/8/8/8/8/8/8/4K2R w K - 0 1"), legal(position(CASTLES), "e1g1")));
+
+        // cover every hash candidate, including promotions, pins and check evasions
+        for (const char *fen : {KIWIPETE, EP, PINNED_EP, CASTLES, PROMOTION, MATE, STALEMATE,
+                                "5k2/8/8/8/8/8/8/4K2R w K - 0 1",
+                                "r3k3/8/8/8/8/8/8/3K4 b q - 0 1",
+                                "4k3/8/8/8/8/8/4B3/K3R3 w - - 0 1",
+                                "4k3/8/8/8/8/8/4K3/4R3 w - - 0 1",
+                                "k3r3/8/8/8/1b6/8/8/R3K3 w - - 0 1",
+                                "k7/8/8/3pP3/4K3/8/8/8 w - d6 0 2",
+                                "4k3/8/8/8/8/8/p7/7K b - - 0 5"})
+        {
+            Board b = position(fen);
+            Attacks::generate_legal_fast(b, all);
+            const auto expected = sorted(all);
+            verify_quiet_checks(b, expected, history);
+            verify_stages(b, expected, history, first);
+            for (Move hash : expected) verify_stages(b, expected, history, hash);
         }
     }
 
@@ -697,6 +818,30 @@ namespace Saherator::Tests
         verify(b, STARTFEN, 0);
     }
 
+    static void probcut()
+    {
+        SearchFixture f;
+        TT::TTEntry hit;
+        const char *fen = "6k1/5ppp/8/q7/8/8/5PPP/R5K1 w - - 0 1";
+        Board b = position(fen);
+
+        // winning the queen clears the raised beta and stores a reduced-depth bound
+        CHECK(f.worker.negamax(b, 5, -1, 0) >= 0);
+        verify(b, fen, 0);
+        CHECK(f.table.probe(b.zobrist, hit));
+        CHECK(hit.flag == TT::TT_BETA && hit.depth == 2 && hit.bestMove == legal(b, "a1a5"));
+
+        // a failed tactical probe must fall through to regular search
+        f.worker.new_game();
+        const Move capture = legal(b, "a1a5");
+        b.make_move(capture);
+        f.table.store(b.zobrist, 5, 50, TT::TT_EXACT, 0);
+        b.unmake_move();
+        CHECK(f.worker.negamax(b, 5, -1, 0) < 0);
+        verify(b, fen, 0);
+        CHECK(f.table.probe(b.zobrist, hit) && hit.flag == TT::TT_ALPHA && hit.depth == 5);
+    }
+
     static void tactics()
     {
         SearchFixture f;
@@ -894,6 +1039,7 @@ namespace Saherator::Tests
         suite.test("legal moves, captures and undo walks", move_generation);
         suite.test("evaluation and piece-square tables", evaluation);
         suite.test("static exchange and thresholds", exchanges);
+        suite.test("staged move generation", staged_generation);
         suite.test("move ordering and history", ordering);
         suite.test("transposition table and score conversion", transpositions);
         suite.test("time allocation, pondering and stop", time_control);
@@ -917,6 +1063,7 @@ namespace Saherator::Tests
         OpeningBook::set_enabled(false);
         suite.test("mate, stalemate, repetition and 50-move draws", terminal_positions);
         suite.test("alpha-beta bounds and new game reset", search_bounds);
+        suite.test("ProbCut bounds and board restoration", probcut);
         suite.test("tactics, quiescence, forced move and early stop", tactics);
         suite.test("Lazy SMP and pool reuse", parallel_search);
         suite.test("iterative deepening, PV and ponder move", search_benchmark);

@@ -1,4 +1,5 @@
 #pragma once
+#include "attacks.h"
 #include "movegen.h"
 #include "see.h"
 #include <algorithm>
@@ -141,6 +142,12 @@ namespace Saherator::Ordering
         return base + gain * SEE_WEIGHT + tieBreak;
     }
 
+    // an ordinary capture gains at most the value of the victim
+    inline int capture_upper_bound(Move move)
+    {
+        return capture_score(move, SEE::value[move_captured(move) % 6]);
+    }
+
     // compare in ordering units so the identical MVV-LVA tie-break cancels;
     // only for ordinary non-hash captures scored by the full search
     inline bool below_see(Move move, int score, int threshold)
@@ -180,18 +187,39 @@ namespace Saherator::Ordering
         return capture_score(move, gain);
     }
 
-    // each stage consumes a prefix of the remaining legal moves;
-    // a hash cutoff needs no scoring, a good capture cutoff needs no quiet scores
+    // regular search generates moves on demand, root and quiescence supply a list
+    struct StagedMoves
+    {
+        Attacks::GenState state;
+        MoveGen::MoveList list;
+        Move killers[2];
+        int badStart;
+        int badEnd;
+        bool generated = false;
+
+        // a failed ProbCut leaves the tactical list intact for regular search
+        const MoveGen::MoveList &tactical(const Board &board)
+        {
+            if (!generated)
+            {
+                Attacks::generate_tactical(board, state, list);
+                generated = true;
+            }
+            return list;
+        }
+    };
+
     template<bool Quiescent = false>
     class MovePicker
     {
-        enum class Stage { Hash, Captures, Killer1, Killer2, Quiets, Bad };
+        enum class Stage { Hash, Captures, Killer1, Killer2, Quiets, Bad, Done };
         Stage stage = Stage::Hash;
         const Board &board;
         MoveGen::MoveList &list;
         const History &history;
         Continuations rows;
         Move hash;
+
         // keep the original score for SEE pruning
         // history can change while searching earlier moves
         struct MoveScore
@@ -204,18 +232,64 @@ namespace Saherator::Ordering
         int index = 0;
         int end = 0;
         int quietEnd;
+        StagedMoves *pending = nullptr;
+        int lastScore = 0;
+        bool checksOnly = false;
 
-        bool take(Move move, int score)
+        bool take(Move move)
         {
             if (!move) return false;
             for (int i = index; i < quietEnd; ++i)
             {
                 if (list.moves[i] != move) continue;
                 std::swap(list.moves[index], list.moves[i]);
-                scores[index++] = {score, score};
+                ++index;
                 return true;
             }
             return false;
+        }
+
+        Move killer(int slot, int value)
+        {
+            const Move move = history.killers[board.ply][slot];
+            if (!move || move == hash) return 0;
+            if (pending)
+            {
+                if (slot == 1 && move == pending->killers[0]) return 0;
+                if (move_flags(move) & (MF_CAPTURE | MF_PROMO)) return 0;
+                if (!Attacks::is_legal(board, move)) return 0;
+                pending->killers[slot] = move;
+            }
+            else if (!take(move)) return 0;
+
+            lastScore = value;
+            return move;
+        }
+
+        void generate_quiets()
+        {
+            // keep losing captures in place and append quiets after them
+            pending->badStart = quietEnd;
+            pending->badEnd = list.count;
+            index = list.count;
+            if (checksOnly) Attacks::append_quiet_checks(board, pending->state, list);
+            else Attacks::append_quiets(board, pending->state, list);
+            quietEnd = list.count;
+
+            // skip quiet moves already searched as hash or killer moves
+            if (hash && !(move_flags(hash) & (MF_CAPTURE | MF_PROMO)))
+                take(hash);
+            take(pending->killers[0]);
+            take(pending->killers[1]);
+        }
+
+        void score_quiets()
+        {
+            for (int i = index; i < end; ++i)
+            {
+                const int value = history.score(board.stm, list.moves[i], rows);
+                scores[i] = {value, value};
+            }
         }
 
         void partition_captures()
@@ -232,9 +306,19 @@ namespace Saherator::Ordering
                     ++i;
                     continue;
                 }
-                const int value = tactical_score<Quiescent>(board, move);
                 const int bonus = (move_flags(move) & MF_PROMO) ? 0 :
                                   history.capture_score(move) / CAPTURE_HISTORY_DIVISOR;
+
+                // a zero raw score marks an ordinary capture awaiting SEE
+                if (pending && !(move_flags(move) & MF_PROMO))
+                {
+                    const int upper = capture_upper_bound(move);
+                    scores[end++] = {upper + bonus, 0};
+                    ++i;
+                    continue;
+                }
+
+                const int value = tactical_score<Quiescent>(board, move);
                 const MoveScore score{value + bonus, value};
 
                 if (value >= 0)
@@ -257,19 +341,65 @@ namespace Saherator::Ordering
             : board(position), list(moves), history(moveHistory), rows(context), hash(hashMove),
               quietEnd(moves.count) {}
 
-        int score() const { return scores[index - 1].raw; }
+        MovePicker(const Board &position, StagedMoves &moves, const History &moveHistory,
+                   Move hashMove, Continuations context = {})
+            : MovePicker(position, moves.list, moveHistory, hashMove, context)
+        {
+            static_assert(!Quiescent);
+            pending = &moves;
+            pending->generated = false;
+            pending->killers[0] = pending->killers[1] = 0;
+            list.clear();
+        }
+
+        int score() const { return lastScore; }
+
+        // once every remaining non-checking quiet would be pruned
+        void skip_nonchecking_quiets()
+        {
+            if (checksOnly || !pending || stage == Stage::Done) return;
+            checksOnly = true;
+
+            // LMP can trigger halfway through the quiet stage
+            if (stage == Stage::Bad && index < end)
+            {
+                end = index + Attacks::retain_quiet_checks(board, list.moves + index, end - index);
+                score_quiets();
+            }
+        }
 
         Move next()
         {
-            while (index < list.count)
+            while (true)
             {
                 if (index < end)
                 {
                     int best = index;
                     for (int i = index + 1; i < end; ++i)
                         if (scores[i].order > scores[best].order) best = i;
+
+                    // resolve only the highest remaining bound and defer losing captures
+                    if (pending && stage == Stage::Killer1 && !scores[best].raw)
+                    {
+                        const Move move = list.moves[best];
+                        const int value = tactical_score<false>(board, move);
+                        const int upper = capture_upper_bound(move);
+                        scores[best].order += value - upper;
+                        scores[best].raw = value;
+                        if (value < 0)
+                        {
+                            --end;
+                            quietEnd = end;
+                            std::swap(list.moves[best], list.moves[end]);
+                            std::swap(scores[best], scores[end]);
+                            continue;
+                        }
+                        if (value < upper && index + 1 < end) continue;
+                    }
+
                     std::swap(list.moves[index], list.moves[best]);
                     std::swap(scores[index], scores[best]);
+                    lastScore = scores[index].raw;
                     return list.moves[index++];
                 }
 
@@ -277,35 +407,52 @@ namespace Saherator::Ordering
                 {
                 case Stage::Hash:
                     stage = Stage::Captures;
-                    if (take(hash, HASH_MOVE_SCORE)) return hash;
+                    if (hash && (pending ? Attacks::is_legal(board, hash) : take(hash)))
+                    {
+                        lastScore = HASH_MOVE_SCORE;
+                        return hash;
+                    }
                     break;
                 case Stage::Captures:
+                    if (pending)
+                    {
+                        pending->tactical(board);
+                        quietEnd = list.count;
+                        if (hash && (move_flags(hash) & (MF_CAPTURE | MF_PROMO)))
+                            take(hash);
+                    }
                     partition_captures();
                     stage = Quiescent ? Stage::Quiets : Stage::Killer1;
                     break;
                 case Stage::Killer1:
                     stage = Stage::Killer2;
-                    if (take(history.killers[board.ply][0], FIRST_KILLER_SCORE)) return list.moves[index - 1];
+                    if (checksOnly) break;
+                    if (const Move move = killer(0, FIRST_KILLER_SCORE)) return move;
                     break;
                 case Stage::Killer2:
                     stage = Stage::Quiets;
-                    if (take(history.killers[board.ply][1], SECOND_KILLER_SCORE)) return list.moves[index - 1];
+                    if (checksOnly) break;
+                    if (const Move move = killer(1, SECOND_KILLER_SCORE)) return move;
                     break;
                 case Stage::Quiets:
-                    for (int i = index; i < quietEnd; ++i)
-                    {
-                        const int value = history.score(board.stm, list.moves[i], rows);
-                        scores[i] = {value, value};
-                    }
+                    if (pending) generate_quiets();
                     end = quietEnd;
+                    score_quiets();
                     stage = Stage::Bad;
                     break;
                 case Stage::Bad:
-                    end = list.count;
+                    if (pending)
+                    {
+                        index = pending->badStart;
+                        end = pending->badEnd;
+                    }
+                    else end = list.count;
+                    stage = Stage::Done;
                     break;
+                case Stage::Done:
+                    return 0;
                 }
             }
-            return 0;
         }
     };
 

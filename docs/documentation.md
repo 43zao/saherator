@@ -135,13 +135,13 @@ The reference generator uses `square_attacked()` for castling and king safety. P
 
 ### Legacy Legal Move Generation
 
-The reference generator `generate_legal()` calls `generate_pseudo_legal()`, makes each candidate move, checks king safety and unmakes the move. Tests compare this move list with the one from `Attacks::generate_legal_fast()`, which search and [perft](#perft) use.
+The reference generator `generate_legal()` calls `generate_pseudo_legal()`, makes each candidate move, checks king safety and unmakes the move. Tests compare this move list with the one from `Attacks::generate_legal_fast()`, which root search and [perft](#perft) use. Tests also compare the staged picker against the full list and check single moves against the reference generator.
 
 ---
 
 ## Attacks and Legal Move Generation (`attacks.h`)
 
-The fast generator computes checks, pins and attacked squares once per position. It can then generate legal moves without making and unmaking each candidate.
+The fast generator computes checks and pins once per position. The tactical stage checks king captures individually, deferring the full enemy attack map until quiet generation. It can then generate legal moves without making and unmaking each candidate.
 
 ### Attack Detection
 
@@ -675,7 +675,7 @@ int negamax(Board &board, int depth, int alpha, int beta);
 5. Transposition table probe.
 6. Tablebase probe.
 7. Static evaluation, [pawn correction](#pawn-correction-history) and the improving flag, all skipped in check.
-8. Reverse futility pruning, null move pruning, internal iterative reduction.
+8. Reverse futility pruning, null move pruning, ProbCut, internal iterative reduction.
 9. Move generation, ordering and the move loop.
 10. Update pawn correction history when applicable and store the result in the transposition table.
 
@@ -759,7 +759,11 @@ Mate and tablebase scores are stored relative to the node and converted back whe
 
 ### Move Ordering
 
-Search generates the legal list up front. `Ordering::MovePicker` scores and selects moves in stages. It first checks whether the hash move is present. If that move cuts off, the picker skips all remaining scoring. Otherwise it partitions captures and promotions by score, keeping quiet moves between the two tactical groups. Quiet history scoring waits until the good tactical moves and killers have been tried.
+Below the root, `Ordering::MovePicker` checks the hash move with `Attacks::is_legal()`. Unless [ProbCut](#probcut) has already generated the tactical list, a hash cutoff avoids move generation entirely. If search continues, `generate_tactical()` generates captures and all promotions. The picker saves losing captures and underpromotions for last and checks each killer individually.
+
+Only when search needs the remaining quiet moves does `append_quiets()` reuse the tactical stage’s checks and pins. The picker skips previously returned moves before scoring the quiets. Equal scores can produce a different order from picking out of a full list.
+
+Root search reuses its full legal list. Quiescence supplies captures and promotions, or all legal evasions when in check.
 
 At the root and in regular search, the picker tries moves in this order.
 
@@ -772,6 +776,8 @@ At the root and in regular search, the picker tries moves in this order.
 7. underpromotions
 
 At the root, the previous iteration’s best move takes priority over the TT move. For ordinary captures, the base score combines SEE gain with a preference for the most valuable victim and least valuable attacker (MVV-LVA). [Capture history](#capture-history) adjusts the order within each group. The picker keeps the original score for [SEE pruning](#main-search-see-pruning).
+
+Below the root, the picker initially scores each ordinary capture using the victim’s value as an upper bound on SEE gain. The opponent can always decline a recapture. When a capture reaches the front of the list, the picker computes its exact SEE once. Losing captures move to the deferred group. If the score falls but the exchange remains nonnegative, the picker compares the updated score against the remaining bounds. A cutoff can therefore save SEE work on lower-ranked captures. The root still scores its full list.
 
 Quiescence skips killers and uses `see_ge(board, move, 0)` for ordinary non-hash captures. Winning and equal captures form one group, losing captures another. MVV-LVA and capture history order each group.
 
@@ -815,6 +821,12 @@ The reduction is `3 + depth / 4 + min((eval - beta) / 200, 3)`.
 
 If the null move search still fails high, the node is cut off. A mate or tablebase score is never returned from a null move search (beta is returned instead). Two null moves in a row are not allowed.
 
+### ProbCut
+
+At non-PV nodes outside check with at least five plies left, search tries a raised threshold of `beta + 180` cp. The absolute value of beta must be more than 180 cp below the tablebase bound. A TT exact score or upper bound below the threshold at depth `depth - 3` or greater suppresses the probe.
+
+Captures and promotions must pass `see_ge` with a minimum gain of `threshold - staticEval`. A candidate must reach the threshold in quiescence and again in a null-window search at child depth `depth - 4`. Success stores a lower bound at parent depth `depth - 3` and returns beta. Otherwise regular search reuses the tactical list and its check and pin information.
+
 ### Internal Iterative Reduction
 
 At depth 6 or higher, search reduces depth by one ply if the side to move is outside check and the transposition table supplies no move.
@@ -832,6 +844,8 @@ All three apply only to quiet, non-checking moves after the first move, at non-P
 - **Late move pruning** at depth 6 or less skips quiet moves beyond `3 + depth²` (half that when not improving).
 - **History pruning** at depth 3 or less skips non-killer quiet moves with a combined history score below `-4096 * depth`.
 - **Futility pruning** at depth 3 or less skips quiet moves when `eval + 120 + 90 * depth <= alpha`.
+
+Once late move or futility pruning rules out all remaining non-checking quiet moves, the picker generates only quiet checks or filters the unsearched part of the quiet list. It accounts for direct and discovered checks, including checks from castling. Deferred losing captures and underpromotions remain available. History pruning still considers individual moves.
 
 ### Late Move Reductions (LMR)
 
@@ -902,7 +916,6 @@ When a pass is interrupted, the worker chooses the first available result in thi
 ### Search Roadmap
 
 - transposition table prefetching
-- staged move generation
 - tuning of pruning and reduction margins
 - razoring
 - neural evaluation integration

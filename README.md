@@ -24,12 +24,12 @@ Built with passion as a learning project that connects my career with my favorit
 
 - Iterative deepening with aspiration windows
 - Negamax with alpha-beta pruning and principal variation search (PVS)
-- Staged move ordering (TT move, SEE with MVV-LVA, killers, quiet, continuation and capture history)
-- Late move reductions (log-based table), late move pruning and history pruning
-- Reverse futility, futility and null move pruning
+- Staged move generation and ordering (TT move, SEE with MVV-LVA, killers, quiet, continuation and capture history)
+- Late move reductions (log-based table), history pruning, stage-aware late move and futility pruning
+- Reverse futility, null move pruning and ProbCut
 - Internal iterative reduction and mate distance pruning
 - Singular extensions, bounded by distance from the root
-- Static exchange evaluation (SEE) for capture ordering and pruning in main search and quiescence
+- Lazy static exchange evaluation (SEE) in main search and threshold SEE in quiescence
 - Quiescence search with promotions, check evasions, stalemate detection and delta pruning
 - Dynamically allocated transposition table with 2-way buckets and generation aging
 - [Pawn correction history](docs/documentation.md#pawn-correction-history) in main search and quiescence
@@ -145,7 +145,6 @@ Use `go perft 5` for a move-by-move divide of the current position. The engine s
 - Extensions for recaptures and passed pawn pushes
 - Aspiration window tuning
 - Incremental evaluation and caching
-- Staged move generation
 
 ## Documentation
 

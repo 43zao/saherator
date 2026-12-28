@@ -41,6 +41,18 @@ namespace Saherator::Attacks
     // generates all legal moves in the current position
     void generate_legal_fast(const Board &board, MoveGen::MoveList &list);
 
+    // validate a single candidate before generating the rest of the moves
+    bool is_legal(const Board &board, Move move);
+
+    // share check and pin information across both stages on the same position
+
+    void generate_tactical(const Board &board, GenState &st, MoveGen::MoveList &list);
+    void append_quiets(const Board &board, GenState &st, MoveGen::MoveList &list);
+
+    // only legal quiet moves outside check
+    void append_quiet_checks(const Board &board, GenState &st, MoveGen::MoveList &list);
+    int retain_quiet_checks(const Board &board, Move *moves, int count);
+
     // requires the side to move to be outside check
     bool is_stalemate(const Board &board);
 

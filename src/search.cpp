@@ -20,6 +20,8 @@ namespace Saherator::Search
 
     // pruning / reduction constants
 
+    constexpr int PROBCUT_MARGIN = 180;
+    constexpr int PROBCUT_MIN_DEPTH = 5;
     constexpr int RFP_MARGIN = 100;
     constexpr int FUTILITY_BASE = 120;
     constexpr int FUTILITY_PER_DEPTH = 90;
@@ -313,16 +315,39 @@ namespace Saherator::Search
     // MAIN SEARCH NODE
     // =========================================
 
-    // skip the hash move at index 0 and search the alternatives at reduced depth
-    // avoid TT cutoffs and stores for the position with the hash move excluded
-    bool SearchWorker::is_singular(Board &board, const MoveGen::MoveList &moves,
-                                   int depth, int threshold)
+    // verify a tactical fail-high at a raised beta before cutting the full search
+    bool SearchWorker::probcut(Board &board, const MoveGen::MoveList &moves, int depth,
+                               int threshold, int staticEval)
     {
-        MoveGen::MoveList alternatives;
-        alternatives.count = moves.count - 1;
-        std::copy_n(moves.moves + 1, alternatives.count, alternatives.moves);
-        Ordering::MovePicker<> picker(board, alternatives, state.history, 0,
+        for (int i = 0; i < moves.count; ++i)
+        {
+            const Move move = moves.moves[i];
+            if (!SEE::see_ge(board, move, threshold - staticEval)) continue;
+
+            board.make_move(move);
+            int score = -quiescence(board, -threshold, 1 - threshold);
+            if (score >= threshold && !control.stopped())
+                score = -search_node(board, depth - 4, -threshold, 1 - threshold, false);
+            board.unmake_move();
+
+            if (control.stopped()) return false;
+            if (score < threshold) continue;
+
+            // only the reduced search proved this lower bound
+            table.store(board.zobrist, depth - 3, TT::score_to_tt(threshold, board.ply), TT::TT_BETA, move);
+            return true;
+        }
+        return false;
+    }
+
+    // skip the verified hash move and search the alternatives at reduced depth
+    bool SearchWorker::is_singular(Board &board, Move excluded, int depth, int threshold)
+    {
+        Ordering::StagedMoves alternatives;
+        Ordering::MovePicker<> picker(board, alternatives, state.history, excluded,
                                       state.history.context(board));
+        if (picker.next() != excluded) return false;
+
         while (const Move move = picker.next())
         {
             board.make_move(move);
@@ -440,20 +465,26 @@ namespace Saherator::Search
             if (score >= beta) return score >= Eval::TB_BOUND ? beta : score;
         }
 
-        // internal iterative reduction
-        if (depth >= 6 && !inCheck && ttMove == 0) depth--;
-
-        MoveGen::MoveList moves;
-        Attacks::generate_legal_fast(board, moves);
-
-        // checkmate / stalemate detection
-        if (moves.count == 0) return inCheck ? -Eval::MATE_SCORE + ply : 0;
-
+        Ordering::StagedMoves moves;
         const Move killer1 = state.history.killers[ply][0];
         const Move killer2 = state.history.killers[ply][1];
 
         const auto rows = state.history.context(board);
         Ordering::MovePicker<> picker(board, moves, state.history, ttMove, rows);
+
+        // skip ProbCut when a sufficiently deep TT upper bound already rules it out
+        const int threshold = beta + PROBCUT_MARGIN;
+        if (!pvNode && !inCheck && depth >= PROBCUT_MIN_DEPTH &&
+            std::abs(beta) < Eval::TB_BOUND - PROBCUT_MARGIN &&
+            !(hit.depth >= depth - 3 && hit.flag != TT::TT_BETA &&
+              TT::score_from_tt(hit.score, ply) < threshold))
+        {
+            if (probcut(board, moves.tactical(board), depth, threshold, staticEval)) return beta;
+            if (control.stopped()) return 0;
+        }
+
+        // internal iterative reduction
+        if (depth >= 6 && !inCheck && ttMove == 0) depth--;
 
         const Color us = board.stm;
         const int originalAlpha = alpha;
@@ -467,9 +498,24 @@ namespace Saherator::Search
         Move capturesSearched[32];
         int captureCount = 0;
 
-        for (int i = 0; i < moves.count; i++)
+        // the null window keeps alpha fixed until a cutoff
+        const bool pruneQuiets = !pvNode && !inCheck && depth <= 6;
+        const bool shallow = pruneQuiets && depth <= 3 && std::abs(alpha) < Eval::TB_BOUND;
+        const bool futile = shallow && staticEval + FUTILITY_BASE + FUTILITY_PER_DEPTH * depth <= alpha;
+        const int lmpLimit = (3 + depth * depth) / (improving ? 1 : 2);
+
+        for (int i = 0; ; ++i)
         {
+            // preserve the first move, checks, evasions and deferred captures
+            if (pruneQuiets && bestScore > -Eval::TB_BOUND && (futile || quietSeen >= lmpLimit))
+                picker.skip_nonchecking_quiets();
+
             const Move move = picker.next();
+            if (!move)
+            {
+                if (i == 0) return inCheck ? -Eval::MATE_SCORE + ply : 0;
+                break;
+            }
 
             const bool isCapture = move_captured(move) != EMPTY;
             const bool isPromo = (move_flags(move) & MF_PROMO) != 0;
@@ -487,7 +533,7 @@ namespace Saherator::Search
                 const int ttScore = TT::score_from_tt(hit.score, ply);
                 const int margin = SINGULAR_MARGIN_PER_DEPTH * depth;
                 if (std::abs(ttScore) < Eval::TB_BOUND - margin &&
-                    is_singular(board, moves, depth / 2, ttScore - margin))
+                    is_singular(board, move, depth / 2, ttScore - margin))
                     extension = 1;
                 if (control.stopped()) return 0;
             }
@@ -510,30 +556,12 @@ namespace Saherator::Search
                 continue;
             }
 
-            // late move, history and futility pruning for quiet moves outside the PV
-            // skip the first move, checks and check evasions
-            if (!tactical && !givesCheck && i > 0 && !pvNode && !inCheck && bestScore > -Eval::TB_BOUND)
+            // history pruning still depends on the individual quiet move
+            if (shallow && !tactical && !givesCheck && !killer && bestScore > -Eval::TB_BOUND &&
+                historyScore < -HISTORY_PRUNE_MARGIN * depth)
             {
-                bool prune = false;
-
-                if (depth <= 6)
-                {
-                    const int base = 3 + depth * depth;
-                    const int lmpLimit = improving ? base : base / 2;
-                    if (quietSeen > lmpLimit) prune = true;
-                }
-
-                if (!prune && depth <= 3 && std::abs(alpha) < Eval::TB_BOUND)
-                {
-                    prune = staticEval + FUTILITY_BASE + FUTILITY_PER_DEPTH * depth <= alpha ||
-                            (!killer && historyScore < -HISTORY_PRUNE_MARGIN * depth);
-                }
-
-                if (prune)
-                {
-                    board.unmake_move();
-                    continue;
-                }
+                board.unmake_move();
+                continue;
             }
 
             const int newDepth = depth - 1 + extension;
