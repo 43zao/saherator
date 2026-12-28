@@ -394,7 +394,7 @@ namespace Saherator::UCI
         TimeMan::TimeControl tc;
         int depth = Search::MAX_SEARCH_DEPTH;
         int perftDepth = -1;
-        bool ponder = false, depthGiven = false;
+        bool ponder = false, depthGiven = false, clockGiven = false;
 
         auto read_limit = [&iss](int &field, int minimum, int maximum = std::numeric_limits<int>::max())
         {
@@ -406,6 +406,9 @@ namespace Saherator::UCI
         while (iss >> token)
         {
             bool valid = true;
+            if (token == "wtime" || token == "btime" || token == "winc" ||
+                token == "binc" || token == "movestogo") clockGiven = true;
+
             if (token == "depth")
             {
                 depthGiven = true;
@@ -428,8 +431,18 @@ namespace Saherator::UCI
             }
         }
 
-        if (!depthGiven && tc.movetime < 0 && tc.wtime < 0 && tc.btime < 0)
-            tc.infinite = true;
+        // reject incomplete clocks before stopping a running search
+        if (!depthGiven && tc.movetime < 0 && !tc.infinite && perftDepth < 0)
+        {
+            const bool white = position.stm == WHITE;
+            if (clockGiven && (white ? tc.wtime : tc.btime) < 0)
+            {
+                uci_print(white ? "info string invalid clock: missing wtime"
+                                : "info string invalid clock: missing btime");
+                return;
+            }
+            if (!clockGiven) tc.infinite = true;
+        }
 
         // stop the previous search
         stop_search_thread();

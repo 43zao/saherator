@@ -86,6 +86,7 @@ namespace Saherator::Search
 
         void ponderhit()
         {
+            if (!is_pondering()) return;
             timer.ponderhit();
             pondering.store(false, std::memory_order_release);
         }

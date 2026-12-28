@@ -5,7 +5,7 @@
 #include <cstddef>
 #include <memory>
 
-// Caches search scores, bounds and best moves by Zobrist key.
+// Caches search scores, bounds and best moves by position and halfmove clock.
 // Uses search depth and entry age to decide which of two entries to replace.
 
 namespace Saherator::TT
@@ -25,7 +25,7 @@ namespace Saherator::TT
 
     struct TTEntry              // 16 bytes
     {
-        U64 key = 0;            // Zobrist key of the position
+        U64 key = 0;            // position and halfmove clock
         Move bestMove = 0;
         S16 score = 0;          // score relative to this node
         U8 flag : 2;            // holds a TTFlag
@@ -36,6 +36,17 @@ namespace Saherator::TT
     };
 
     static_assert(sizeof(TTEntry) == 16, "Unexpected TTEntry size");
+
+    // share early positions unless the search can reach the last reversible ply
+    constexpr int CLOCK_KEY_START = FIFTY_MOVE_PLIES - 20;
+
+    inline U64 key(const Board &board, int depth = 0)
+    {
+        if (board.halfmove < CLOCK_KEY_START && board.halfmove + depth < FIFTY_MOVE_PLIES - 1)
+            return board.zobrist;
+
+        return board.zobrist ^ (0x9e3779b97f4a7c15ULL * board.halfmove);
+    }
 
     // mate and tablebase scores are stored relative to the node, not the root
 

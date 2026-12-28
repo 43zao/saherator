@@ -56,13 +56,15 @@ namespace Saherator::TimeMan
 
     int allocate_time(const Board &board, const TimeControl &tc)
     {
-        // no clock limit for depth or infinite search
-        if (tc.movetime <= 0 && tc.wtime < 0 && tc.btime < 0) return -1;
+        // infinite mode takes precedence over all clock limits
+        if (tc.infinite) return -1;
 
         // use the requested movetime before accounting for overhead
         if (tc.movetime > 0) return tc.movetime;
 
         const int remaining = get_remaining_time(board, tc);
+        if (remaining < 0) return -1;
+
         const int increment = std::max(0, board.stm == WHITE ? tc.winc : tc.binc);
 
         if (remaining <= 1) return 1;

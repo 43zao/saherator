@@ -20,7 +20,7 @@
 // Internal iterative reduction, mate distance pruning
 // Singular extensions (bounded by distance from the root)
 // Syzygy tablebase probing and opening book
-// Repetition, 50-move draw / stalemate / checkmate detection
+// Repetition, insufficient material, 50-move draw / stalemate / checkmate detection
 // Time management with separate soft and hard limits
 // Pondering, UCI info output with PV and mate scores
 

@@ -641,6 +641,8 @@ namespace Saherator::Tests
         TimeMan::TimeControl tc;
         CHECK(TimeMan::allocate_time(b, tc) == -1);
 
+        tc.btime = 30000;
+        CHECK(TimeMan::allocate_time(b, tc) == -1);
         tc.wtime = 0;
         CHECK(TimeMan::allocate_time(b, tc) == 1);
 
@@ -680,7 +682,17 @@ namespace Saherator::Tests
         CHECK(control.stopped() && control.timer.should_stop_before_next_iteration());
 
         tc = {};
+        tc.movetime = 1;
+        control.prepare(tc, false);
+        control.timer.start(b, moves);
+        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        const auto elapsed = control.timer.elapsed_ms();
+        control.ponderhit();
+        CHECK(control.timer.elapsed_ms() >= elapsed && control.timer.hard_limit_reached());
+
         tc.infinite = true;
+        tc.wtime = 100;
+        CHECK(TimeMan::allocate_time(b, tc) == -1);
         control.prepare(tc, false);
         control.timer.start(b, moves);
         CHECK(!control.stopped() && control.timer.infinite() && !control.timer.timed());
@@ -837,6 +849,105 @@ namespace Saherator::Tests
         }
     }
 
+    static void material_draws()
+    {
+        SearchFixture f;
+        for (const char *fen : {"7k/8/8/8/8/8/8/K7 w - - 0 1",
+                                "7k/8/8/8/8/8/2B5/K7 w - - 0 1",
+                                "7k/8/8/8/8/8/2N5/K7 b - - 0 1",
+                                "7k/2b5/8/8/8/8/8/K7 b - - 0 1",
+                                "7k/2n5/8/8/8/8/8/K7 w - - 0 1",
+                                "7k/8/8/8/8/8/1b6/K7 w - - 0 1"})
+        {
+            Board b = position(fen);
+            CHECK(f.worker.quiescence(b, -Eval::INF, Eval::INF) == 0);
+            CHECK(f.worker.negamax(b, 2, 0, 1) == 0);
+            const auto result = f.worker.find_best_move(b, 2);
+            CHECK(result.score == 0 && result.depth == 0 && result.bestMove);
+            CHECK(legal(b, move_to_string(result.bestMove)) == result.bestMove);
+            verify(b, fen, 0);
+        }
+
+        // extra material must still be searched even if a tablebase is available
+        for (const char *fen : {"7k/8/8/8/8/8/2B1N3/K7 w - - 1 1",
+                                "7k/8/8/8/8/8/2N1N3/K7 w - - 1 1",
+                                "7k/8/8/8/8/8/2R5/K7 w - - 1 1",
+                                "7k/8/8/8/8/8/2P5/K7 w - - 1 1"})
+        {
+            Board b = position(fen);
+            CHECK(f.worker.quiescence(b, -Eval::INF, Eval::INF) > 0);
+        }
+    }
+
+    static void fifty_move_boundary()
+    {
+        SearchFixture f;
+        Board fresh = position("7k/8/8/8/8/8/2Q5/K7 w - - 0 51");
+        Board late = position("7k/8/8/8/8/8/2Q5/K7 w - - 99 51");
+        CHECK(fresh.zobrist == late.zobrist && TT::key(fresh) != TT::key(late));
+
+        Board b = fresh;
+        for (int clock = 0; clock < TT::CLOCK_KEY_START; ++clock)
+        {
+            b.halfmove = clock;
+            CHECK(TT::key(b, 10) == fresh.zobrist);
+        }
+        CHECK(TT::key(b, 19) == fresh.zobrist);
+        CHECK(TT::key(b, 20) != fresh.zobrist);
+        for (int clock = TT::CLOCK_KEY_START; clock < FIFTY_MOVE_PLIES; ++clock)
+        {
+            b.halfmove = clock;
+            CHECK(TT::key(b) != fresh.zobrist);
+            CHECK(TT::key(b) == TT::key(b, 20));
+            for (int other = TT::CLOCK_KEY_START; other < clock; ++other)
+            {
+                Board previous = b;
+                previous.halfmove = other;
+                CHECK(TT::key(b) != TT::key(previous));
+            }
+        }
+
+        // a shared early key must not bypass the zero-clock requirement for WDL scores
+        b = fresh;
+        b.halfmove = 2;
+        f.table.store(TT::key(fresh), 101, Eval::TB_WIN_SCORE, TT::TT_EXACT, 0);
+        CHECK(f.worker.quiescence(fresh, -Eval::INF, Eval::INF) == Eval::TB_WIN_SCORE);
+        CHECK(f.worker.quiescence(b, -Eval::INF, Eval::INF) < Eval::TB_BOUND);
+        CHECK(f.worker.negamax(b, 1, 0, 1) < Eval::TB_BOUND);
+        f.worker.new_game();
+
+        // a winning score from a fresh clock must not cause a cutoff at halfmove 99
+        CHECK(f.worker.negamax(fresh, 1, -Eval::INF, Eval::INF) > 0);
+        TT::TTEntry hit;
+        CHECK(f.table.probe(TT::key(fresh), hit) && !f.table.probe(TT::key(late), hit));
+        CHECK(f.worker.negamax(late, 1, 1099, 1100) == 0);
+        CHECK(f.worker.quiescence(late, -Eval::INF, Eval::INF) == 0);
+        CHECK(f.worker.quiescence(fresh, -Eval::INF, Eval::INF) > 0);
+
+        // exercise stand-pat, reverse futility and null move pruning with an empty TT
+        for (int depth : {0, 1, 3, 5})
+        {
+            f.worker.new_game();
+            CHECK(f.worker.negamax(late, depth, 0, 1) == 0);
+            verify(late, "7k/8/8/8/8/8/2Q5/K7 w - - 99 51", 0);
+        }
+
+        // sacrificing the queen to reset the clock still leaves a draw
+        Board kings = position("7k/8/8/8/8/8/8/K7 w - - 0 51");
+        CHECK(f.worker.quiescence(kings, -Eval::INF, Eval::INF) == 0);
+        CHECK(f.worker.negamax(kings, 2, 0, 1) == 0);
+        Board earlier = position("7k/8/8/8/8/8/2Q5/K7 w - - 98 51");
+        f.worker.new_game();
+        CHECK(f.worker.negamax(earlier, 3, 0, 1) == 0);
+        CHECK(f.worker.negamax(earlier, 2, 0, 1) == 0);
+
+        // a quiet pawn push resets the clock and a mating move takes precedence
+        Board pawn = position("7k/8/8/8/8/8/2Q1P3/K7 w - - 99 51");
+        CHECK(f.worker.quiescence(pawn, -Eval::INF, Eval::INF) > 0);
+        Board mate = position("7k/8/5KQ1/8/8/8/8/8 w - - 99 51");
+        CHECK(f.worker.quiescence(mate, -Eval::INF, Eval::INF) == Eval::MATE_SCORE - 1);
+    }
+
     static void search_bounds()
     {
         SearchFixture f;
@@ -844,19 +955,19 @@ namespace Saherator::Tests
         TT::TTEntry hit;
 
         const int score = f.worker.negamax(b, 3, -Eval::INF, Eval::INF);
-        CHECK(f.table.probe(b.zobrist, hit) && hit.score == score && hit.flag == TT::TT_EXACT);
+        CHECK(f.table.probe(TT::key(b), hit) && hit.score == score && hit.flag == TT::TT_EXACT);
         CHECK(hit.bestMove && legal(b, move_to_string(hit.bestMove)) == hit.bestMove);
 
         f.worker.new_game();
-        CHECK(!f.table.probe(b.zobrist, hit));
+        CHECK(!f.table.probe(TT::key(b), hit));
 
         // a two-centipawn window keeps non-PV pruning from bypassing the TT store
         CHECK(f.worker.negamax(b, 3, -502, -500) >= -500);
-        CHECK(f.table.probe(b.zobrist, hit) && hit.flag == TT::TT_BETA);
+        CHECK(f.table.probe(TT::key(b), hit) && hit.flag == TT::TT_BETA);
 
         f.worker.new_game();
         CHECK(f.worker.negamax(b, 3, 500, 502) <= 500);
-        CHECK(f.table.probe(b.zobrist, hit) && hit.flag == TT::TT_ALPHA);
+        CHECK(f.table.probe(TT::key(b), hit) && hit.flag == TT::TT_ALPHA);
         verify(b, STARTFEN, 0);
     }
 
@@ -870,18 +981,18 @@ namespace Saherator::Tests
         // winning the queen clears the raised beta and stores a reduced-depth bound
         CHECK(f.worker.negamax(b, 5, -1, 0) >= 0);
         verify(b, fen, 0);
-        CHECK(f.table.probe(b.zobrist, hit));
+        CHECK(f.table.probe(TT::key(b), hit));
         CHECK(hit.flag == TT::TT_BETA && hit.depth == 2 && hit.bestMove == legal(b, "a1a5"));
 
         // a failed tactical probe must fall through to regular search
         f.worker.new_game();
         const Move capture = legal(b, "a1a5");
         b.make_move(capture);
-        f.table.store(b.zobrist, 5, 50, TT::TT_EXACT, 0);
+        f.table.store(TT::key(b), 5, 50, TT::TT_EXACT, 0);
         b.unmake_move();
         CHECK(f.worker.negamax(b, 5, -1, 0) < 0);
         verify(b, fen, 0);
-        CHECK(f.table.probe(b.zobrist, hit) && hit.flag == TT::TT_ALPHA && hit.depth == 5);
+        CHECK(f.table.probe(TT::key(b), hit) && hit.flag == TT::TT_ALPHA && hit.depth == 5);
     }
 
     static void tactics()
@@ -1105,6 +1216,8 @@ namespace Saherator::Tests
         OpeningBook::set_enabled(false);
         suite.test("mate, stalemate, repetition and 50-move draws", terminal_positions);
         suite.test("stalemate before pruning cutoffs", stalemate_pruning);
+        suite.test("bare kings and lone minor pieces", material_draws);
+        suite.test("50-move boundary, TT isolation and pruning", fifty_move_boundary);
         suite.test("alpha-beta bounds and new game reset", search_bounds);
         suite.test("ProbCut bounds and board restoration", probcut);
         suite.test("tactics, quiescence, forced move and early stop", tactics);

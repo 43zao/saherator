@@ -31,8 +31,9 @@ Built with passion as a learning project that connects my career with my favorit
 - Singular extensions, bounded by distance from the root
 - Lazy static exchange evaluation (SEE) in main search and threshold SEE in quiescence
 - Quiescence search with promotions, check evasions, stalemate detection and delta pruning
-- Dynamically allocated transposition table with 2-way buckets and generation aging
+- Dynamically allocated transposition table with 2-way buckets, generation aging and clock-aware keys near the 50-move limit
 - [Pawn correction history](docs/documentation.md#pawn-correction-history) in main search and quiescence
+- Draw detection for bare kings and a single bishop or knight against a bare king
 - Lazy SMP with up to 64 search threads and a shared transposition table
 
 ### UCI, time controls and external resources
@@ -113,6 +114,8 @@ All workers share the configured hash budget. With multiple threads, different s
 
 The engine accepts `go depth` values from 1 to 64. It reports invalid [positions](docs/documentation.md#position-parsing) and [search limits](docs/documentation.md#time-control-commands) through `info string` and keeps the previous position or active search intact.
 
+For clock-based play, supply the clock for the side to move. `go infinite` ignores clock and `movetime` deadlines. The engine ignores `ponderhit` outside a ponder search.
+
 ### Syzygy setup
 
 Every build includes Fathom. Set `SyzygyPath` in your GUI to enable [tablebase probing](docs/documentation.md#syzygy-endgame-tablebases) without rebuilding. To use the source checkout’s `tablebases/syzygy-3-5` directory by default, configure with `-DSAHERATOR_ENABLE_SYZYGY=ON`.
@@ -141,10 +144,7 @@ Use `go perft 5` for a move-by-move divide of the current position. The engine s
 
 ## Roadmap
 
-- Tuning of pruning and reduction margins (SPRT)
-- Extensions for recaptures and passed pawn pushes
-- Aspiration window tuning
-- Incremental evaluation and caching
+See the [development roadmap](docs/documentation.md#development-roadmap) for proposed search, evaluation and time management changes.
 
 ## Documentation
 

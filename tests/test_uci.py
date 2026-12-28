@@ -90,7 +90,7 @@ async def check_engine(engine):
     await until("info depth 1 ")
     for params in ("depth", "depth 0", "depth 65", "depth 2x", "perft -1", "perft 1025",
                    "movetime 0", "movestogo -1", "wtime abc", "btime -5", "winc 2.5",
-                   "binc 2147483648", "depth 3 movetime"):
+                   "binc 2147483648", "depth 3 movetime", "btime 30000", "winc 100", "movestogo 10"):
         send("go " + params)
         send("isready")
         output = await until("readyok")
@@ -106,6 +106,27 @@ async def check_engine(engine):
         output = await until("readyok")
         require(len(output) == 2 and output[0].endswith(f"between {min_hash} and {max_hash} MB"), output)
     send("ponderhit")
+    await until("bestmove ")
+
+    # A depth limit or fixed movetime is sufficient without the moving side's clock.
+    send("position startpos moves e2e4")
+    send("go wtime 60000")
+    output = await until("info string invalid clock")
+    require("missing btime" in output[-1], output)
+    for params in ("wtime 60000 depth 2", "wtime 60000 movetime 10"):
+        send("go " + params)
+        output = await until("bestmove ")
+        require(output[-1] != "bestmove 0000", output)
+
+    # Infinite mode ignores the supplied deadline and still waits for stop.
+    send("position startpos")
+    send("go infinite movetime 1")
+    await until("info depth 1 ")
+    await asyncio.sleep(0.1)
+    send("isready")
+    output = await until("readyok")
+    require(not any(line.startswith("bestmove ") for line in output), output)
+    send("stop")
     await until("bestmove ")
 
     send(f"setoption name Hash value {min_hash}")

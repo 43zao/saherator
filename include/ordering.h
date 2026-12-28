@@ -188,6 +188,7 @@ namespace Saherator::Ordering
     }
 
     // regular search generates moves on demand, root and quiescence supply a list
+    // restore the same position before requesting the next move
     struct StagedMoves
     {
         Attacks::GenState state;
@@ -213,6 +214,7 @@ namespace Saherator::Ordering
     class MovePicker
     {
         enum class Stage { Hash, Captures, Killer1, Killer2, Quiets, Bad, Done };
+        // next stage to initialize once the current range is exhausted
         Stage stage = Stage::Hash;
         const Board &board;
         MoveGen::MoveList &list;

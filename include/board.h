@@ -7,6 +7,8 @@
 
 namespace Saherator
 {
+    constexpr int FIFTY_MOVE_PLIES = 100;
+
     struct Undo
     {
         U64 zobrist;        // full Zobrist hash before move

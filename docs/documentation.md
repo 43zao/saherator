@@ -1,6 +1,6 @@
 # Šaherator engine documentation
 
-[Utilities](#utilities-utilsh) · [Board](#board-representation-boardh) · [Move generation](#move-generation-movegenh) · [Attacks](#attacks-and-legal-move-generation-attacksh) · [UCI](#uci-support-ucih) · [Opening book](#opening-book-support) · [Syzygy](#syzygy-endgame-tablebases) · [Evaluation](#evaluation-evalh) · [SEE](#static-exchange-evaluation-seeh) · [Search](#search-searchh) · [Transposition table](#transposition-table) · [Move ordering](#move-ordering) · [Time management](#time-management-timemanh)
+[Utilities](#utilities-utilsh) · [Board](#board-representation-boardh) · [Move generation](#move-generation-movegenh) · [Attacks](#attacks-and-legal-move-generation-attacksh) · [UCI](#uci-support-ucih) · [Opening book](#opening-book-support) · [Syzygy](#syzygy-endgame-tablebases) · [Evaluation](#evaluation-evalh) · [SEE](#static-exchange-evaluation-seeh) · [Search](#search-searchh) · [Transposition table](#transposition-table) · [Move ordering](#move-ordering) · [Time management](#time-management-timemanh) · [Roadmap](#development-roadmap)
 
 ## Namespaces
 
@@ -99,7 +99,7 @@ Search, perft and the reference move generator use `make_move()` and `unmake_mov
 
 The key combines the piece-square keys, castling rights, en passant availability and side to move using XOR.
 
-Search uses the Zobrist key for repetition detection and transposition table lookups. The halfmove and fullmove counters are excluded.
+Repetition detection uses `Board::zobrist`, which excludes both move counters. The [transposition table](#transposition-table) mixes in the halfmove clock near the 50-move limit. The fullmove number affects neither key.
 
 After a double pawn push or FEN import, the board retains an en passant target if an opposing pawn is adjacent to the pushed pawn. The engine hashes the target only if at least one capture leaves the moving side’s king safe. For instance, a pinned pawn can leave a target in the FEN without changing the repetition key. Polyglot uses its own [hashing rules](#position-and-move-handling).
 
@@ -299,7 +299,7 @@ If a move cannot be matched against the legal move list, `parse_move()` returns 
 
 ### Self-Tests and Benchmarks
 
-Send `test` to stop any current search or perft and run the suite synchronously. It checks startup tables, board state and undo, move generation, perft statistics, evaluation, SEE, ordering, transposition tables, time controls, search, Lazy SMP, Polyglot and Syzygy. Regression tests cover staged move coverage, quiet checks, ProbCut bounds and board restoration, stalemate before pruning cutoffs, and score conversion at the undo stack limit. The tests use private boards, workers and hash tables. They temporarily disable book moves during search and restore the original `OwnBook` setting.
+Send `test` to stop any current search or perft and run the suite synchronously. It checks startup tables, board state and undo, move generation, perft statistics, evaluation, SEE, ordering, transposition tables, time controls, search, Lazy SMP, Polyglot and Syzygy. Regression tests cover staged generation, quiet checks, ProbCut bounds and board restoration, stalemate before pruning cutoffs, insufficient material, TT reuse and isolation near the 50-move limit and score conversion at the undo stack limit. The tests use private boards, workers and hash tables. They temporarily disable book moves during search and restore the original `OwnBook` setting.
 
 Each group reports `PASS`, `FAIL` or `SKIP`. The last line starts with `info string test PASS` or `info string test FAIL` and gives the counts. A live book probe needs an enabled book with a starting position entry. The live Syzygy test needs KQvK WDL and DTZ files and is skipped when Syzygy is unavailable.
 
@@ -362,7 +362,9 @@ During a ponder search, `ponderhit` resumes normal timing and `stop` ends the se
 
 All numeric parameters must be whole decimal integers. `movetime` and `movestogo` must be positive. Clocks and increments can be zero. In clock mode, a remaining time of 0 or 1 ms gives the side to move a nominal budget of 1 ms. Missing values, overflow and out-of-range values produce an `info string` message and leave any running search in progress.
 
-For a normal search, omitting `depth`, `movetime`, `wtime` and `btime` sets infinite mode. [`go perft`](#perft) runs independently and returns its counts as soon as it finishes.
+A clock-based search requires `wtime` when White moves and `btime` when Black moves. Supplying only the other clock, increments or `movestogo` is an error unless `depth`, `movetime`, `infinite` or `perft` provides an independent limit. With only the opponent’s clock and a depth limit, the engine searches by depth.
+
+A bare `go` starts infinite mode. Explicit `infinite` overrides clock and `movetime` deadlines. If a depth limit is also present, the engine waits for `stop` after completing that depth. [`go perft`](#perft) runs independently and returns its counts as soon as it finishes.
 
 Clock values, increments and `movetime` are in milliseconds. See [time allocation](#time-allocation) for how the engine calculates its budget.
 
@@ -467,7 +469,7 @@ At the root, Fathom can probe even in check. A successful probe supplies a legal
 
 Inside regular search and quiescence, WDL probes additionally require a zero halfmove clock and a side to move that is out of check. Wins and losses receive decisive scores adjusted by ply. Cursed wins and blessed losses count as draws.
 
-Search stores successful WDL probes as exact entries at depth 101. A matching entry can avoid another probe when [transposition table](#transposition-table) cutoffs are allowed.
+Search stores successful WDL probes as exact entries at depth 101. Only a position with a zero halfmove clock can reuse this score. A matching entry can avoid another probe when [transposition table](#transposition-table) cutoffs are allowed.
 
 Fathom is included under its MIT license in `third_party/fathom`. The Syzygy files themselves remain a separate user-managed download.
 
@@ -595,14 +597,7 @@ The engine accumulates scores from White's perspective. It flips the sign if Bla
 return (board.stm == WHITE ? score : -score) + tempo;
 ```
 
-### Evaluation Roadmap
-
-- backward pawn evaluation
-- hanging-piece detection
-- more advanced pawn structure evaluation
-- further king safety improvements
-
-A static insufficient-material draw rule (bare kings or a lone minor piece) was tried and measured about -10 Elo in SPRT, so it was removed.
+Before evaluation, search scores K vs K, K+B vs K and K+N vs K as draws for either side. The shortcut requires at most one non-king piece on the entire board and excludes pawns, rooks and queens.
 
 ---
 
@@ -654,13 +649,14 @@ SearchResult find_best_move(Board &board, int maxDepth = MAX_SEARCH_DEPTH,
 The worker follows this sequence.
 
 1. If the root has no legal moves, the worker returns no move (`bestmove 0000`) and scores checkmate or stalemate.
-2. Probe the root tablebase through Fathom and return the move on a hit.
-3. Probe the opening book and return the book move if it appears in the legal move list.
-4. With one legal move, ordinary clock-based play returns it immediately. Fixed `movetime` and depth-only searches skip this shortcut.
-5. Start iterative deepening.
-6. Fall back to the first legal move if the search stopped before producing a result.
-7. Use the second legal move in the PV as the ponder reply, if available.
-8. The UCI wrapper observes the [ponder and infinite search rules](#search-integration) before returning, including on early exits.
+2. With bare kings or a single minor piece between them, return the first legal move and a draw score.
+3. Probe the root tablebase through Fathom and return the move on a hit.
+4. Probe the opening book and return the book move if it appears in the legal move list.
+5. With one legal move, ordinary clock-based play returns it immediately. Fixed `movetime` and depth-only searches skip this shortcut.
+6. Start iterative deepening.
+7. Fall back to the first legal move if the search stopped before producing a result.
+8. Use the second legal move in the PV as the ponder reply, if available.
+9. The UCI wrapper observes the [ponder and infinite search rules](#search-integration) before returning, including on early exits.
 
 The last completed iteration normally determines the move. See [root search](#root-search) for how the engine handles interruptions.
 
@@ -683,7 +679,7 @@ int negamax(Board &board, int depth, int alpha, int beta);
 `negamax()` calls `search_node()` with null moves enabled. Each regular search node follows this sequence.
 
 1. `depth <= 0` goes straight to quiescence.
-2. Repetition and 50-move draw checks.
+2. Insufficient material, repetition and 50-move draw checks.
 3. At the board history or search ply limit, resolve mate and stalemate before using static evaluation.
 4. Mate distance pruning.
 5. Transposition table probe.
@@ -694,6 +690,8 @@ int negamax(Board &board, int depth, int alpha, int beta);
 10. Update pawn correction history when applicable and store the result in the transposition table.
 
 A **PV node** has a window wider than one point. Regular search still uses the TT move for ordering at a PV node, but skips TT score cutoffs. The search is fail-soft, so the returned score can fall outside the window.
+
+When the search can reach halfmove 99 (`halfmove + depth >= 99`), the [50-move safeguards](#repetition-and-draw-detection) take precedence over the usual pruning and reduction rules below.
 
 The **improving** flag compares the corrected evaluation with the same side's evaluation two plies earlier. It stays false if either evaluation is unavailable. An improving position gets a higher late move pruning threshold and avoids one extra ply of late move reduction.
 
@@ -732,11 +730,19 @@ Both pruning rules spare check evasions, checking captures, promotions and the t
 
 When the side to move is **in check**, the engine skips stand-pat and generates all legal evasions. An empty move list means checkmate.
 
-Outside check, the engine checks for stalemate before using stand-pat. If a pawn push or king move proves the position has a legal move, it skips full move generation. Otherwise it checks the full legal move list.
+At halfmove 99, quiescence searches all legal moves without stand-pat, SEE pruning or delta pruning. A reversible move can draw or deliver mate. A pawn move or capture resets the clock and allows normal search to continue.
+
+Outside check and below halfmove 99, the engine checks for stalemate before using stand-pat. If a pawn push or king move proves the position has a legal move, it skips full move generation. Otherwise it checks the full legal move list.
 
 ### Transposition Table
 
-`TT::Table` indexes two-entry buckets by Zobrist key. `probe()` copies a hit into a caller-owned `TTEntry`. The copy stays valid if a subsequent store replaces the bucket.
+`TT::key(board, depth)` normally reuses the repetition key. At halfmove 80 or later it mixes in the exact halfmove clock. Regular search also uses the clock earlier if `halfmove + depth >= 99`, since quiescence searches all moves on the last ply before a draw. A node keeps the same key for its probe and store even if its depth is later reduced.
+
+For example, clocks 2 and 4 share an entry at depth 10. Clocks 80 and 81 have separate keys. At clock 79 a depth-20 search uses the clock, while a depth-19 search uses the shared key. The threshold is a trade-off between reuse and clock sensitivity. Extensions can still reach beyond the nominal depth.
+
+Each entry remains 16 bytes. A 512 MiB table holds 33,554,432 entries.
+
+`TT::Table` indexes two-entry buckets by this key. `probe()` copies a hit into a caller-owned `TTEntry`. The copy stays valid if a subsequent store replaces the bucket.
 
 In parallel mode 65,536 atomic flags protect groups of buckets, with both slots of a bucket covered by the same flag. A probe or store tries once to acquire the flag. If busy, a probe reports a miss and a store skips the update. This prevents partial reads during replacement without waiting in the recursive search. The flags are allocated separately from the shared hash budget only when helpers are enabled.
 
@@ -779,7 +785,7 @@ If search continues, the picker generates captures and promotions or reuses the 
 
 The [quiet generators](#staged-move-generation) reuse the tactical stage’s checks and pins. The picker skips previously returned moves before scoring quiets. Equal scores can produce a different order from picking out of a full list.
 
-Root search reuses its full legal list. Quiescence supplies captures and promotions, or all legal evasions when in check.
+Root search reuses its full legal list. Quiescence supplies captures and promotions except in check or at halfmove 99, when it supplies all legal moves.
 
 Before pruning, the root and regular search use this order.
 
@@ -887,9 +893,12 @@ The first retry widens the failed side by 20 cp. The widening step grows by half
 
 Search scores a branch as drawn under any of these conditions.
 
+- only the kings remain, optionally with a single bishop or knight in total
 - a position repeats **inside the search tree** (a single repetition is treated as a draw)
 - a position from before the root occurs for the third time (threefold repetition)
 - the 50-move rule is reached (a checkmate delivered on that move still counts)
+
+When `halfmove + depth >= 99`, regular search skips reverse futility, null move pruning, ProbCut, internal iterative reduction, quiet and SEE pruning, and late move reductions. Quiescence can reach the draw threshold from halfmove 99. Search also skips pawn correction updates in this range because the result can depend on the clock. Normal rules resume after a clock reset.
 
 The repetition scan only looks back as far as the halfmove clock allows, stays inside the stored history, and does not cross null moves.
 
@@ -929,13 +938,6 @@ When a pass is interrupted, the worker chooses the first available result in thi
 3. The last completed iteration.
 4. The first legal root move if the search stopped before producing any result.
 
-### Search Roadmap
-
-- transposition table prefetching
-- tuning of pruning and reduction margins
-- razoring
-- neural evaluation integration
-
 ---
 
 ## Time Management (`timeman.h`)
@@ -952,7 +954,7 @@ UCI configures `TimeMan::TimeManager` before launching a search. The worker star
 int allocate_time(const Board &board, const TimeControl &tc);
 ```
 
-The function reserves 100 ms plus 2.5% of the remaining clock, capped at 2 seconds and limited to leave at least 1 ms available. The minimum allocation is 20 ms when the spendable time permits.
+Infinite mode and depth-only searches have no time budget. For clock play, the function reserves 100 ms plus 2.5% of the remaining clock, capped at 2 seconds and limited to leave at least 1 ms available. The minimum allocation is 20 ms when the spendable time permits.
 
 With no explicit `movestogo`, the material phase gives an estimated 40 moves remaining in the starting position and 18 in a simplified endgame. The base allocation divides the spendable clock by that estimate or by the supplied move count.
 
@@ -965,7 +967,7 @@ With no explicit `movestogo`, the material phase gives an estimated 40 moves rem
 
 The increment contribution is capped at twice the base allocation. The total stays within the spendable clock.
 
-If `movetime` is set, it overrides normal clock-based allocation.
+Outside infinite mode, `movetime` overrides normal clock-based allocation.
 
 ### Position Complexity Adjustment
 
@@ -1003,13 +1005,41 @@ Search skips the next iteration if elapsed time plus 40% of its predicted cost r
 
 Pondering suspends both clock deadlines.
 
-On `ponderhit`, search restores the nominal soft deadline in clock mode, restarts the budget clock and then clears the pondering flag. The hard limit stays unchanged.
-
-### Time Management Roadmap
-
-- persistent clock-usage tracking across moves
-- more advanced tactical complexity estimation
-- evaluation-aware time allocation
-- improved root-move instability detection
+The engine ignores `ponderhit` unless it is pondering. On a valid `ponderhit`, search restores the nominal soft deadline in clock mode, restarts the budget clock and then clears the pondering flag. The hard limit stays unchanged.
 
 ---
+
+## Development Roadmap
+
+These are proposed experiments. Search and evaluation changes will need separate strength tests.
+
+### Search efficiency
+
+- Prefetch transposition table buckets.
+- Try staged move generation in quiescence.
+- Update material and piece-square scores incrementally.
+- Cache pawn evaluation by pawn structure.
+- Extend quiet check detection to a general `gives_check()` helper.
+
+### Search strength
+
+- Test razoring at shallow depths.
+- Split quiet moves into groups by history score.
+- Tune aspiration windows and re-search margins.
+- Test extensions for recaptures and passed pawn pushes.
+- Tune pruning margins and late move reductions with SPRT.
+
+### Evaluation
+
+- Evaluate backward pawns and refine other pawn structure terms.
+- Detect hanging pieces.
+- Improve king safety evaluation.
+- Build an NNUE training pipeline and integrate incremental inference.
+- Explore SIMD inference, king buckets and material-dependent output buckets.
+
+### Time management
+
+- Track clock usage across moves.
+- Improve tactical complexity estimates.
+- Account for the evaluation when allocating time.
+- Refine detection of root move instability.
