@@ -32,14 +32,6 @@ jobs:
         with:
           lfs: true
 
-      - name: Verify opening book
-        shell: bash
-        run: |
-          test -f opening-book/komodo.bin || {
-            echo "Opening book not found!"
-            exit 1
-          }
-
       - name: Set up MinGW GCC (Windows)
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
@@ -83,7 +75,7 @@ jobs:
         shell: msys2 {0}
         run: cmake --build build-release --config Release --parallel
 
-      - name: Prepare and verify versioned release binary
+      - name: Verify release version and run engine and UCI tests
         shell: bash
         env:
           SUFFIX: ${{ matrix.suffix }}
@@ -93,7 +85,11 @@ jobs:
           asset="release-assets/Saherator-${GITHUB_REF_NAME}-${PLATFORM}${SUFFIX}"
           cp "dist/Saherator${SUFFIX}" "$asset"
           chmod +x "$asset"
-          printf 'uci\nquit\n' | "$asset" | tr -d '\r' | grep -Fx "id name Saherator $GITHUB_REF_NAME"
+          python_cmd=python3
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            python_cmd=python
+          fi
+          "$python_cmd" tests/test_uci.py "$asset" --release-version "$GITHUB_REF_NAME"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v7

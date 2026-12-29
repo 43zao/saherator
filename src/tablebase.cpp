@@ -1,10 +1,14 @@
 #include "tablebase.h"
 #include "attacks.h"
 #include "tbprobe.h"
+#include <filesystem>
+#include <sstream>
+#include <vector>
 
 namespace Saherator::Tablebase
 {
     static bool loaded = false;
+    static std::vector<std::string> directories;
 
     struct Position
     {
@@ -57,7 +61,7 @@ namespace Saherator::Tablebase
         }
     }
 
-    static bool decode_root_move(unsigned result, const Board &board, Move &move)
+    static bool decode_root_move(unsigned result, const Board &board, const MoveGen::MoveList &legalMoves, Move &move)
     {
         const int from = static_cast<int>(TB_GET_FROM(result));
         const int to = static_cast<int>(TB_GET_TO(result));
@@ -76,8 +80,6 @@ namespace Saherator::Tablebase
 
         if (board.stm == BLACK && promotionPiece >= 0) promotionPiece += 6;
 
-        MoveGen::MoveList legalMoves;
-        Attacks::generate_legal_fast(board, legalMoves);
         for (int i = 0; i < legalMoves.count; ++i)
         {
             const Move candidate = legalMoves.moves[i];
@@ -96,8 +98,35 @@ namespace Saherator::Tablebase
 
     bool initialize(const std::string &path)
     {
-        loaded = tb_init(path.c_str()) && TB_LARGEST > 0;
+#ifdef _WIN32
+        constexpr char separator = ';';
+#else
+        constexpr char separator = ':';
+#endif
+        // Fathom expects a nonempty directory after the last separator.
+        directories.clear();
+        std::istringstream input(path);
+        std::string directory, normalized;
+        while (std::getline(input, directory, separator))
+        {
+            if (directory.empty()) continue;
+            if (!normalized.empty()) normalized += separator;
+            normalized += directory;
+            directories.push_back(directory);
+        }
+        loaded = tb_init(normalized.c_str()) && TB_LARGEST > 0;
         return loaded;
+    }
+
+    bool has_file(const char *name)
+    {
+        for (const auto &directory : directories)
+        {
+            std::error_code error;
+            if (std::filesystem::is_regular_file(std::filesystem::path(directory) / name, error))
+                return true;
+        }
+        return false;
     }
 
     unsigned largest()
@@ -130,12 +159,14 @@ namespace Saherator::Tablebase
         return true;
     }
 
-    RootStatus probe_root(const Board &board, Move &move, int &wdl)
+    RootStatus probe_root(const Board &board, Move &move, int &wdl,
+                          const std::function<RootDraw(Move)> &draws)
     {
         move = 0;
         if (!can_probe(board)) return RootStatus::Unavailable;
 
         const Position position = to_position(board);
+        unsigned alternatives[TB_MAX_MOVES];
         const unsigned result = tb_probe_root(
             position.white,
             position.black,
@@ -149,7 +180,7 @@ namespace Saherator::Tablebase
             board.castling,
             position.ep,
             position.whiteToMove,
-            nullptr);
+            draws ? alternatives : nullptr);
 
         if (result == TB_RESULT_FAILED) return RootStatus::Unavailable;
         if (result == TB_RESULT_CHECKMATE)
@@ -164,7 +195,40 @@ namespace Saherator::Tablebase
         }
 
         wdl = convert_wdl(TB_GET_WDL(result));
-        if (!decode_root_move(result, board, move)) return RootStatus::Unavailable;
+        MoveGen::MoveList legalMoves;
+        Attacks::generate_legal_fast(board, legalMoves);
+        if (!decode_root_move(result, board, legalMoves, move)) return RootStatus::Unavailable;
+
+        // Keep Fathom's choice unless repetition changes the achievable outcome.
+        if (!draws || wdl == 0 || (wdl > 0 && draws(move) == RootDraw::None)) return RootStatus::MoveFound;
+
+        if (wdl < 0)
+        {
+            for (int i = 0; i < legalMoves.count; ++i)
+            {
+                if (draws(legalMoves.moves[i]) != RootDraw::Immediate) continue;
+                move = legalMoves.moves[i];
+                wdl = 0;
+                break;
+            }
+        }
+        else
+        {
+            // The preferred win allows a draw. Keep it if no other win exists.
+            wdl = 0;
+            unsigned shortest = FIFTY_MOVE_PLIES + 1;
+            for (unsigned entry : alternatives)
+            {
+                if (entry == TB_RESULT_FAILED) break;
+                if (TB_GET_WDL(entry) != TB_WIN || TB_GET_DTZ(entry) >= shortest) continue;
+                Move candidate;
+                if (!decode_root_move(entry, board, legalMoves, candidate) ||
+                    draws(candidate) != RootDraw::None) continue;
+                shortest = TB_GET_DTZ(entry);
+                move = candidate;
+                wdl = 2;
+            }
+        }
 
         return RootStatus::MoveFound;
     }

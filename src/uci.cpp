@@ -310,6 +310,8 @@ namespace Saherator::UCI
         }
         else
         {
+            // cached scores can depend on the previous tablebases
+            table.clear();
             syzygyPath = value;
             if (Tablebase::initialize(syzygyPath))
                 uci_print("info string loaded Syzygy tablebases up to " + std::to_string(Tablebase::largest()) + " pieces");

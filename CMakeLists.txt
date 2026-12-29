@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.14)
 
 project(Saherator)
 
@@ -12,7 +12,7 @@ option(SAHERATOR_NATIVE_OPTIMIZATION
 
 include_directories(include)
 
-file(GLOB SOURCES
+file(GLOB SOURCES CONFIGURE_DEPENDS
     src/*.cpp
 )
 
@@ -89,6 +89,7 @@ if(SAHERATOR_EMBED_OPENING_BOOK)
         )
     endif()
 
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SAHERATOR_OPENING_BOOK_FILE}")
     file(SIZE "${SAHERATOR_OPENING_BOOK_FILE}" SAHERATOR_BOOK_SIZE)
 
     math(EXPR SAHERATOR_BOOK_REMAINDER "${SAHERATOR_BOOK_SIZE} % 16")

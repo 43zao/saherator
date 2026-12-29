@@ -130,6 +130,36 @@ namespace Saherator::Search
         return false;
     }
 
+    // Called only after a root candidate. Check actual legal replies, since
+    // a repeated position may require a move that is no longer legal.
+    bool SearchWorker::allows_repetition(Board &board) const
+    {
+        if (board.ply == Board::MAX_PLY)
+        {
+            // UCI reserves one slot for the root move. At the limit, discard
+            // history outside the reversible window on a private copy.
+            Board copy = board;
+            const int first = board.ply - board.halfmove;
+            std::copy_n(board.undoStack + first, board.halfmove, copy.undoStack);
+            copy.ply = board.halfmove;
+            return allows_repetition(copy);
+        }
+
+        MoveGen::MoveList replies;
+        Attacks::generate_legal_fast(board, replies);
+        for (int i = 0; i < replies.count; ++i)
+        {
+            const Move reply = replies.moves[i];
+            if ((move_flags(reply) & (MF_CAPTURE | MF_PROMO | MF_CASTLE)) || move_piece(reply) % 6 == W_P)
+                continue;
+            board.make_move(reply);
+            const bool repeats = is_repetition(board);
+            board.unmake_move();
+            if (repeats) return true;
+        }
+        return false;
+    }
+
     static inline bool has_non_pawn_material(const Board &board, Color side)
     {
         if (side == WHITE)
@@ -146,20 +176,34 @@ namespace Saherator::Search
                 board.pieces[B_Q]) != 0;
     }
 
-    // cached WDL scores assume a zero halfmove clock even when early keys are shared
-    static bool probe_score(TT::Table &table, U64 key, const Board &board, TT::TTEntry &hit)
+    // early clocks share TT keys, but only a fresh clock allows a WDL score
+    // keep ordinary entries for move ordering and cutoffs if the probe fails
+    static inline int probe_position(TT::Table &table, U64 key, const Board &board,
+                                     bool inCheck, TT::TTEntry &hit)
     {
-        if (!table.probe(key, hit)) return false;
-        if (hit.depth != TB_TT_DEPTH || board.halfmove == 0) return true;
+        if (table.probe(key, hit) && hit.depth == TB_TT_DEPTH)
+        {
+            if (board.halfmove == 0) return TT::score_from_tt(hit.score, board.ply);
+            hit = {};
+        }
 
-        hit = {};
-        return false;
+        if (inCheck || board.halfmove != 0 || board.castling != 0 ||
+            bit_count(board.occ[BOTH]) > static_cast<int>(Tablebase::largest()))
+            return NO_EVAL;
+
+        int wdl = 0;
+        if (!Tablebase::probe_wdl(board, wdl)) return NO_EVAL;
+
+        const int score = tablebase_score(wdl, board.ply);
+        table.store(key, TB_TT_DEPTH, TT::score_to_tt(score, board.ply), TT::TT_EXACT, 0);
+        return score;
     }
 
-    static inline bool tablebase_possible(const Board &board)
+    static inline bool tt_cutoff(const TT::TTEntry &hit, int score, int alpha, int beta)
     {
-        return board.halfmove == 0 && board.castling == 0 &&
-               bit_count(board.occ[BOTH]) <= static_cast<int>(Tablebase::largest());
+        return hit.flag == TT::TT_EXACT ||
+               (hit.flag == TT::TT_ALPHA && score <= alpha) ||
+               (hit.flag == TT::TT_BETA && score >= beta);
     }
 
     // plies from the root to mate, 0 if no forced mate
@@ -174,7 +218,7 @@ namespace Saherator::Search
 
     // follow legal TT moves from the first move to reconstruct the PV
     // undo all moves before returning
-    int SearchWorker::extract_pv(Board &board, Move first, Move *pv, int maxLen) const
+    int SearchWorker::extract_pv(Board &board, Move first, Move *pv, int maxLen, int depth) const
     {
         int count = 0;
         int made = 0;
@@ -201,10 +245,10 @@ namespace Saherator::Search
             board.make_move(move);
             ++made;
 
-            if (is_repetition(board) || is_50_move_draw(board)) break;
+            if (insufficient_material(board) || is_repetition(board) || is_50_move_draw(board)) break;
 
             TT::TTEntry hit;
-            move = table.probe(TT::key(board, maxLen - count), hit) ? hit.bestMove : 0;
+            move = table.probe(TT::key(board, std::max(0, depth - count)), hit) ? hit.bestMove : 0;
         }
 
         while (made-- > 0) board.unmake_move();
@@ -233,31 +277,16 @@ namespace Saherator::Search
         if (ply >= Board::MAX_PLY - 2 || ply - state.rootPly >= MAX_SEARCH_PLY)
             return limit_score(board, inCheck);
 
-        // transposition table probe
-
-        Move ttMove = 0;
+        const U64 ttKey = TT::key(board);
         TT::TTEntry hit;
-        if (probe_score(table, TT::key(board), board, hit))
+        const int tbScore = probe_position(table, ttKey, board, inCheck, hit);
+        if (tbScore != NO_EVAL) return tbScore;
+
+        const Move ttMove = hit.bestMove;
+        if (hit.depth >= 0)
         {
-            ttMove = hit.bestMove;
-
-            const int ttScore = TT::score_from_tt(hit.score, ply);
-
-            if (hit.flag == TT::TT_EXACT) return ttScore;
-            if (hit.flag == TT::TT_ALPHA && ttScore <= alpha) return ttScore;
-            if (hit.flag == TT::TT_BETA && ttScore >= beta) return ttScore;
-        }
-
-        // tablebase probe (result is cached in the TT)
-        if (!inCheck && tablebase_possible(board))
-        {
-            int wdl = 0;
-            if (Tablebase::probe_wdl(board, wdl))
-            {
-                const int tbScore = tablebase_score(wdl, ply);
-                table.store(TT::key(board), TB_TT_DEPTH, TT::score_to_tt(tbScore, ply), TT::TT_EXACT, 0);
-                return tbScore;
-            }
+            const int score = TT::score_from_tt(hit.score, ply);
+            if (tt_cutoff(hit, score, alpha, beta)) return score;
         }
 
         const int originalAlpha = alpha;
@@ -335,7 +364,7 @@ namespace Saherator::Search
         if (bestScore >= beta) flag = TT::TT_BETA;
         else if (bestScore <= originalAlpha) flag = TT::TT_ALPHA;
 
-        table.store(TT::key(board), 0, TT::score_to_tt(bestScore, ply), flag,
+        table.store(ttKey, 0, TT::score_to_tt(bestScore, ply), flag,
                     flag == TT::TT_ALPHA ? 0 : bestMove);
 
         return bestScore;
@@ -418,32 +447,15 @@ namespace Saherator::Search
 
         // use the same TT key for probe and store even if depth is reduced later
         const U64 ttKey = TT::key(board, depth);
-        Move ttMove = 0;
         TT::TTEntry hit;
-        if (probe_score(table, ttKey, board, hit))
+        const int tbScore = probe_position(table, ttKey, board, inCheck, hit);
+        if (tbScore != NO_EVAL) return tbScore;
+
+        const Move ttMove = hit.bestMove;
+        if (!pvNode && hit.depth >= depth)
         {
-            ttMove = hit.bestMove;
-
-            if (!pvNode && hit.depth >= depth)
-            {
-                const int ttScore = TT::score_from_tt(hit.score, ply);
-
-                if (hit.flag == TT::TT_EXACT) return ttScore;
-                if (hit.flag == TT::TT_ALPHA && ttScore <= alpha) return ttScore;
-                if (hit.flag == TT::TT_BETA && ttScore >= beta) return ttScore;
-            }
-        }
-
-        // tablebase probe (result is cached in the TT)
-        if (!inCheck && tablebase_possible(board))
-        {
-            int wdl = 0;
-            if (Tablebase::probe_wdl(board, wdl))
-            {
-                const int tbScore = tablebase_score(wdl, ply);
-                table.store(ttKey, TB_TT_DEPTH, TT::score_to_tt(tbScore, ply), TT::TT_EXACT, 0);
-                return tbScore;
-            }
+            const int score = TT::score_from_tt(hit.score, ply);
+            if (tt_cutoff(hit, score, alpha, beta)) return score;
         }
 
         // static evaluation (never computed in check)
@@ -814,7 +826,7 @@ namespace Saherator::Search
         }
 
         // UCI still expects a legal move in drawn positions
-        if (insufficient_material(board))
+        if (insufficient_material(board) || is_50_move_draw(board) || is_repetition(board))
         {
             best.bestMove = rootMoves.moves[0];
             best.score = 0;
@@ -822,10 +834,30 @@ namespace Saherator::Search
             return best;
         }
 
+        // A third occurrence needs at least eight reversible plies, including
+        // the candidate and the opponent's reply. Neither external source sees history.
+        using Tablebase::RootDraw;
+        std::function<RootDraw(Move)> draws;
+        if ((board.ply >= 6 && board.halfmove >= 6) || board.halfmove == FIFTY_MOVE_PLIES - 1)
+        {
+            draws = [&](Move move)
+            {
+                board.make_move(move);
+                RootDraw result = RootDraw::None;
+                if (is_repetition(board) ||
+                    (is_50_move_draw(board) && fifty_move_score(board, Attacks::is_in_check(board)) == 0))
+                    result = RootDraw::Immediate;
+                else if (board.ply >= 7 && board.halfmove >= 7 && allows_repetition(board))
+                    result = RootDraw::OpponentReply;
+                board.unmake_move();
+                return result;
+            };
+        }
+
         Move tablebaseMove = 0;
         int tablebaseWdl = 0;
         const Tablebase::RootStatus tablebaseStatus =
-            Tablebase::probe_root(board, tablebaseMove, tablebaseWdl);
+            Tablebase::probe_root(board, tablebaseMove, tablebaseWdl, draws);
         if (tablebaseStatus != Tablebase::RootStatus::Unavailable)
         {
             best.bestMove = tablebaseMove;
@@ -836,20 +868,23 @@ namespace Saherator::Search
             return best;
         }
 
+        // Book and forced moves both bypass search. Score the resulting
+        // position from the root side's perspective, including terminal results.
+        const auto skipBookMove = [&](Move move) { return draws && draws(move) != RootDraw::None; };
         Move bookMove = 0;
-        if (OpeningBook::probe(board, bookMove) && contains_move(rootMoves, bookMove))
-        {
+        if (OpeningBook::probe(board, bookMove, skipBookMove) && contains_move(rootMoves, bookMove))
             best.bestMove = bookMove;
-            best.score = Eval::evaluate(board);
-            report({0, best.score, state.rootPly});
-            return best;
-        }
-
-        // play the only legal move immediately in clock mode
-        if (rootMoves.count == 1 && timer.clock_mode())
-        {
+        else if (rootMoves.count == 1 && timer.clock_mode())
             best.bestMove = rootMoves.moves[0];
-            best.score = Attacks::is_in_check(board) ? 0 : Eval::evaluate(board);
+
+        if (best.bestMove)
+        {
+            board.make_move(best.bestMove);
+            const bool inCheck = Attacks::is_in_check(board);
+            if (insufficient_material(board) || is_repetition(board)) best.score = 0;
+            else if (is_50_move_draw(board)) best.score = -fifty_move_score(board, inCheck);
+            else best.score = -limit_score(board, inCheck);
+            board.unmake_move();
             report({0, best.score, state.rootPly});
             return best;
         }
@@ -871,7 +906,7 @@ namespace Saherator::Search
         // use the second legal move in the PV as the ponder move
 
         Move pv[2];
-        const int pvLen = extract_pv(board, best.bestMove, pv, 2);
+        const int pvLen = extract_pv(board, best.bestMove, pv, 2, best.depth);
         best.ponderMove = pvLen >= 2 ? pv[1] : 0;
 
         return best;
@@ -1009,7 +1044,7 @@ namespace Saherator::Search
 
             const U64 nodes = state.nodes + (pool ? pool->nodes() : 0);
             SearchInfo info{depth, best.score, state.rootPly, nodes, timer.elapsed_ms()};
-            info.pvLength = extract_pv(board, best.bestMove, info.pv, std::min(depth, MAX_PV));
+            info.pvLength = extract_pv(board, best.bestMove, info.pv, std::min(depth, MAX_PV), depth);
             report(info);
 
             // stop timed searches once the mate is confirmed

@@ -86,8 +86,9 @@ namespace Saherator::Search
                                        int maxDepth, HelperPool *pool);
 
         bool is_repetition(const Board &board) const;
+        bool allows_repetition(Board &board) const;
         int mate_plies(int score) const;
-        int extract_pv(Board &board, Move first, Move *pv, int maxLen) const;
+        int extract_pv(Board &board, Move first, Move *pv, int maxLen, int depth) const;
         bool probcut(Board &board, const MoveGen::MoveList &moves, int depth, int threshold, int staticEval);
         bool is_singular(Board &board, Move excluded, int depth, int threshold);
         int search_node(Board &board, int depth, int alpha, int beta, bool canNull);

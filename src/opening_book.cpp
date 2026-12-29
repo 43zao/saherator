@@ -494,7 +494,8 @@ namespace Saherator::OpeningBook
             (promotion << 12));
     }
 
-    bool probe(const Board &board, Move &engineMove)
+    bool probe(const Board &board, Move &engineMove,
+               const std::function<bool(Move)> &draws)
     {
         engineMove = 0;
         if (!bookEnabled || !bookLoaded) return false;
@@ -517,6 +518,8 @@ namespace Saherator::OpeningBook
 
             Move decodedMove = 0;
             if (!decode_with_legal_moves(board, it->move, legalMoves, decodedMove)) continue;
+
+            if (draws && draws(decodedMove)) continue;
 
             candidates.push_back({decodedMove, it->weight});
             totalWeight += it->weight;

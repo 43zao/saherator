@@ -585,6 +585,80 @@ namespace Saherator::Tests
         CHECK(Ordering::below_see(losing, score, 0) && !Ordering::below_see(losing, score, -800));
     }
 
+    static void underpromotion_order()
+    {
+        // Qxd1 allows ...exd1=Q. Even this losing capture precedes underpromotions.
+        Board b = position("7k/P7/8/8/8/K7/3Qp3/3n4 w - - 0 1");
+        const Move loss = legal(b, "d2d1");
+        CHECK(SEE::see(b, loss) == -1380);
+        Ordering::History h;
+        Ordering::StagedMoves staged;
+        MoveGen::MoveList all;
+        Attacks::generate_legal_fast(b, all);
+        Ordering::MovePicker<> root(b, all, h, 0), regular(b, staged, h, 0);
+        for (auto picker : {&root, &regular})
+        {
+            bool seen = false;
+            int count = 0;
+            while (Move move = picker->next())
+            {
+                if (move == loss) seen = true;
+                if ((move_flags(move) & MF_PROMO) && move_piece(move) != W_Q)
+                {
+                    CHECK(seen);
+                    ++count;
+                }
+            }
+            CHECK(count == 3);
+        }
+    }
+
+    static void history_tables()
+    {
+        Ordering::History h;
+        Board b = position("7k/8/8/3p1p2/4P3/8/8/K7 w - - 0 1");
+        const Move win = legal(b, "e4d5"), tried = legal(b, "e4f5");
+        h.record_capture_cutoff(win, 8, &tried, 1);
+        CHECK(h.capture_score(win) == 64 && h.capture_score(tried) == -64);
+        h.begin_search();
+        CHECK(h.capture_score(win) == 32 && h.capture_score(tried) == -32);
+
+        b = position();
+        for (const char *move : {"e2e4", "e7e5", "g1f3", "b8c6"})
+            b.make_move(legal(b, move));
+        const Move next = legal(b, "f1c4");
+        const auto rows = h.context(b);
+        CHECK(rows.one && rows.two && rows.four);
+        h.record_cutoff(b.stm, b.ply, next, 4, nullptr, 0, rows);
+        CHECK(rows.score(next) == 40 && h.score(b.stm, next, rows) == 56);
+        h.begin_search();
+        CHECK(rows.score(next) == 40);
+        b.make_null_move();
+        CHECK(!h.context(b).one && !h.context(b).two && !h.context(b).four);
+        b.make_move(legal(b, "g8f6"));
+        CHECK(h.context(b).one && !h.context(b).two && !h.context(b).four);
+        b.make_move(legal(b, "f1c4"));
+        CHECK(h.context(b).two && !h.context(b).four);
+        h.clear();
+        CHECK(!rows.score(next) && !h.capture_score(win) && !h.capture_score(tried));
+
+        Search::PawnCorrection correction;
+        b = position();
+        correction.update(b, 7, 48);
+        CHECK(correction.get(b) == 3);
+        b.make_move(legal(b, "g1f3"));
+        CHECK(correction.get(b) == 0);
+        b.make_move(legal(b, "g8f6"));
+        CHECK(correction.get(b) == 3);
+        b.make_move(legal(b, "e2e4"));
+        b.make_move(legal(b, "e7e5"));
+        CHECK(correction.get(b) == 0);
+        correction.update(b, 64, -1000);
+        CHECK(correction.get(b) == -16);
+        correction.clear();
+        CHECK(!correction.get(b) && !correction.get(position()));
+    }
+
     static void transpositions()
     {
         TT::Table table;
@@ -609,6 +683,16 @@ namespace Saherator::Tests
             CHECK(table.probe(a, hit) && table.probe(c, hit) && !table.probe(b, hit));
             table.clear();
             CHECK(!table.probe(a, hit) && !table.probe(c, hit));
+
+            // Age across generation wrap. Refreshing b makes it outrank the deeper a.
+            for (int i = 0; i < 63; ++i) table.new_search();
+            table.store(a, 6, 0, TT::TT_EXACT, 0);
+            table.store(b, 3, 0, TT::TT_EXACT, 0);
+            table.new_search();
+            CHECK(table.probe(b, hit));
+            table.store(c, 1, 0, TT::TT_EXACT, 0);
+            CHECK(!table.probe(a, hit) && table.probe(b, hit) && table.probe(c, hit));
+            table.clear();
         }
 
         // the final undo slot still belongs to the decisive score bands
@@ -670,14 +754,21 @@ namespace Saherator::Tests
         Attacks::generate_legal_fast(b, moves);
 
         Search::SearchControl control;
+        // Exhaust the original budget while pondering, then check both
+        // deadlines before the restarted budget expires.
+        tc.movetime = 60;
         control.prepare(tc, true);
         control.timer.start(b, moves);
-        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        std::this_thread::sleep_for(std::chrono::milliseconds(tc.movetime));
         control.check_time();
         CHECK(control.timer.hard_limit_reached() && control.is_pondering() && !control.stopped());
+        const auto ponderTime = control.timer.elapsed_ms();
         control.ponderhit();
+        CHECK(control.timer.elapsed_ms() >= ponderTime);
         CHECK(!control.is_pondering() && !control.timer.clock_mode());
-        std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        control.check_time();
+        CHECK(!control.stopped() && !control.timer.should_stop_before_next_iteration());
+        std::this_thread::sleep_for(std::chrono::milliseconds(tc.movetime));
         control.check_time();
         CHECK(control.stopped() && control.timer.should_stop_before_next_iteration());
 
@@ -748,19 +839,30 @@ namespace Saherator::Tests
             }
         });
 
-        if (!Tablebase::largest())
+        if (!Tablebase::has_file("KQvK.rtbw"))
         {
-            suite.skip("KQvK probes (Syzygy unavailable)");
+            suite.skip("KQvK probes (missing WDL)");
             return;
         }
 
-        suite.test("Syzygy KQvK WDL and root move", [queenEnding]
+        suite.test("Syzygy KQvK WDL", [queenEnding]
+        {
+            int wdl = 0;
+            CHECK(Tablebase::probe_wdl(position(queenEnding), wdl) && wdl == 2);
+        });
+
+        if (!Tablebase::has_file("KQvK.rtbz"))
+        {
+            suite.skip("KQvK root move (missing DTZ)");
+            return;
+        }
+
+        suite.test("Syzygy KQvK root move", [queenEnding]
         {
             int wdl = 0;
             Move move = 0;
 
             Board b = position(queenEnding);
-            CHECK(Tablebase::probe_wdl(b, wdl) && wdl == 2);
             CHECK(Tablebase::probe_root(b, move, wdl) == Status::MoveFound && wdl == 2);
             CHECK(move && legal(b, move_to_string(move)) == move);
             b.make_move(move);
@@ -833,6 +935,35 @@ namespace Saherator::Tests
         CHECK(f.worker.quiescence(b, -Eval::INF, Eval::INF) == 0);
     }
 
+    static void root_draws()
+    {
+        SearchFixture f;
+        auto checkDraw = [&](Board &b)
+        {
+            const auto result = f.worker.find_best_move(b, 3);
+            CHECK(result.depth == 0 && result.score == 0 && !result.ponderMove);
+            CHECK(result.bestMove && Attacks::is_legal(b, result.bestMove));
+            CHECK(f.lastInfo.depth == 0 && f.lastInfo.score == 0);
+        };
+
+        // The root is already drawn even if the next move could reset the clock or mate.
+        Board b = position("7k/8/8/8/8/8/2Q1P3/K7 w - - 100 51");
+        checkDraw(b);
+        b = position("7k/8/5KQ1/8/8/8/8/8 w - - 100 51");
+        checkDraw(b);
+        b.halfmove = 101;
+        checkDraw(b);
+
+        b = position();
+        for (int cycle = 1; cycle <= 2; ++cycle)
+        {
+            for (const char *move : {"g1f3", "g8f6", "f3g1", "f6g8"})
+                b.make_move(legal(b, move));
+            if (cycle == 1) CHECK(f.worker.find_best_move(b, 2).depth == 2);
+            else checkDraw(b);
+        }
+    }
+
     static void stalemate_pruning()
     {
         SearchFixture f;
@@ -879,6 +1010,62 @@ namespace Saherator::Tests
         }
     }
 
+    static void tablebase_scores()
+    {
+        SearchFixture f;
+        Board fresh = position("7k/8/8/8/8/8/2Q5/K7 w - - 0 51");
+        Board quiet = fresh;
+        quiet.halfmove = 2;
+        CHECK(TT::key(quiet) == TT::key(fresh));
+
+        // a cached WDL score only applies to the fresh clock
+        f.table.store(TT::key(fresh), 101, Eval::TB_WIN_SCORE, TT::TT_EXACT, 0);
+        CHECK(f.worker.quiescence(fresh, -Eval::INF, Eval::INF) == Eval::TB_WIN_SCORE);
+        CHECK(f.worker.quiescence(quiet, -Eval::INF, Eval::INF) < Eval::TB_BOUND);
+        CHECK(f.worker.negamax(quiet, 1, 0, 1) < Eval::TB_BOUND);
+
+        // an ordinary hit must not hide a WDL probe after the clock resets
+        for (int depth : {0, 1})
+        {
+            f.worker.new_game();
+            const int score = f.worker.negamax(quiet, depth, -Eval::INF, Eval::INF);
+            CHECK(score > 0 && score < Eval::TB_BOUND);
+
+            TT::TTEntry hit;
+            CHECK(f.table.probe(TT::key(fresh), hit) && hit.flag == TT::TT_EXACT && hit.depth == depth);
+            const int expected = Tablebase::has_file("KQvK.rtbw") ? Eval::TB_WIN_SCORE : score;
+            CHECK(f.worker.negamax(fresh, depth, 0, 1) == expected);
+            CHECK(f.table.probe(TT::key(fresh), hit) && hit.score == expected);
+        }
+    }
+
+    static void clock_sensitive_pv()
+    {
+        // The child reaches the undo limit, so search cannot overwrite the
+        // two seeded replies. Only the final iteration needs the clock key.
+        for (int depth : {21, Search::MAX_PV + 1})
+        {
+            SearchFixture f;
+            Board b = position("7k/ppp5/6K1/8/8/8/PPP5/7R b - - 0 51");
+            b.halfmove = FIFTY_MOVE_PLIES - 1 - depth;
+            b.ply = Board::MAX_PLY - 3;
+            const auto fen = b.to_fen();
+            const Move only = legal(b, "h8g8");
+            b.make_move(only);
+            const Move reply = legal(b, "a2a3");
+            CHECK(TT::key(b, depth - 1) != TT::key(b, depth - 2));
+            f.table.store(TT::key(b), 1, 0, TT::TT_EXACT, legal(b, "b2b3"));
+            f.table.store(TT::key(b, depth - 1), depth - 1, 0, TT::TT_EXACT, reply);
+            b.unmake_move();
+
+            const auto result = f.worker.find_best_move(b, depth);
+            CHECK(result.depth == depth && result.bestMove == only);
+            CHECK(f.lastInfo.pvLength == 2 && f.lastInfo.pv[1] == reply);
+            CHECK(result.ponderMove == reply);
+            verify(b, fen, Board::MAX_PLY - 3);
+        }
+    }
+
     static void fifty_move_boundary()
     {
         SearchFixture f;
@@ -907,15 +1094,6 @@ namespace Saherator::Tests
             }
         }
 
-        // a shared early key must not bypass the zero-clock requirement for WDL scores
-        b = fresh;
-        b.halfmove = 2;
-        f.table.store(TT::key(fresh), 101, Eval::TB_WIN_SCORE, TT::TT_EXACT, 0);
-        CHECK(f.worker.quiescence(fresh, -Eval::INF, Eval::INF) == Eval::TB_WIN_SCORE);
-        CHECK(f.worker.quiescence(b, -Eval::INF, Eval::INF) < Eval::TB_BOUND);
-        CHECK(f.worker.negamax(b, 1, 0, 1) < Eval::TB_BOUND);
-        f.worker.new_game();
-
         // a winning score from a fresh clock must not cause a cutoff at halfmove 99
         CHECK(f.worker.negamax(fresh, 1, -Eval::INF, Eval::INF) > 0);
         TT::TTEntry hit;
@@ -933,9 +1111,6 @@ namespace Saherator::Tests
         }
 
         // sacrificing the queen to reset the clock still leaves a draw
-        Board kings = position("7k/8/8/8/8/8/8/K7 w - - 0 51");
-        CHECK(f.worker.quiescence(kings, -Eval::INF, Eval::INF) == 0);
-        CHECK(f.worker.negamax(kings, 2, 0, 1) == 0);
         Board earlier = position("7k/8/8/8/8/8/2Q5/K7 w - - 98 51");
         f.worker.new_game();
         CHECK(f.worker.negamax(earlier, 3, 0, 1) == 0);
@@ -1033,7 +1208,18 @@ namespace Saherator::Tests
 
         f.control.prepare(clock, false);
         result = f.worker.find_best_move(b, 3);
-        CHECK(result.depth == 0 && result.bestMove == legal(b, "h8g8"));
+        CHECK(result.depth == 0 && result.bestMove == escape);
+        b.make_move(escape);
+        CHECK(result.score == -Eval::evaluate(b) && result.score != 0);
+        CHECK(f.lastInfo.score == result.score);
+        b.unmake_move();
+
+        // The only legal move captures the rook and leaves bare kings.
+        b = position("7k/6R1/8/8/8/8/8/K7 b - - 0 1");
+        result = f.worker.find_best_move(b, 3);
+        CHECK(result.depth == 0 && result.bestMove == legal(b, "h8g7"));
+        CHECK(result.score == 0 && f.lastInfo.score == 0);
+        verify(b, "7k/6R1/8/8/8/8/8/K7 b - - 0 1", 0);
 
         f.control.prepare({}, false);
         f.control.stop();
@@ -1194,6 +1380,8 @@ namespace Saherator::Tests
         suite.test("static exchange and thresholds", exchanges);
         suite.test("staged move generation", staged_generation);
         suite.test("move ordering and history", ordering);
+        suite.test("underpromotion ordering", underpromotion_order);
+        suite.test("capture, continuation and pawn correction history", history_tables);
         suite.test("transposition table and score conversion", transpositions);
         suite.test("time allocation, pondering and stop", time_control);
         suite.test("Polyglot keys and move conversion", polyglot);
@@ -1215,8 +1403,11 @@ namespace Saherator::Tests
         // disable book moves for the search tests and keep the loaded book
         OpeningBook::set_enabled(false);
         suite.test("mate, stalemate, repetition and 50-move draws", terminal_positions);
+        suite.test("root threefold and 50-move draws", root_draws);
         suite.test("stalemate before pruning cutoffs", stalemate_pruning);
         suite.test("bare kings and lone minor pieces", material_draws);
+        suite.test("tablebase scores and shared TT keys", tablebase_scores);
+        suite.test("clock-sensitive PV and ponder replies", clock_sensitive_pv);
         suite.test("50-move boundary, TT isolation and pruning", fifty_move_boundary);
         suite.test("alpha-beta bounds and new game reset", search_bounds);
         suite.test("ProbCut bounds and board restoration", probcut);

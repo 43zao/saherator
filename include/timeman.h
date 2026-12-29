@@ -69,9 +69,12 @@ namespace Saherator::TimeMan
     private:
         TimeControl currentTC;
 
+        // UCI time and nodes include the entire ponder search
+        S64 searchStartNs = 0;
+
         // the UCI thread can restart the budget while the worker is pondering
 
-        std::atomic<S64> searchStartNs{0};
+        std::atomic<S64> budgetStartNs{0};
         std::atomic<int> allocatedTimeMs{0};
         std::atomic<int> softTimeMs{0};
         std::atomic<int> optimumTimeMs{0};

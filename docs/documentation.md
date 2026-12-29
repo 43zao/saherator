@@ -271,7 +271,7 @@ The engine allocates the transposition table (TT) at startup using the default h
 
 The engine loads the selected opening book at startup. Use `setoption name BookFile value <empty>` to unload the current book. In an embedded build, `setoption name BookFile value <embedded>` selects the compiled-in book again. For a relative path, the engine checks the working directory and its parent. If the compiler recorded an absolute source path, the engine also checks the project source directory. If the book cannot be loaded, the engine continues with normal search and reports a load error when `BookFile` is changed through UCI.
 
-Startup initializes Fathom silently. Changing `SyzygyPath` stops any active search and reports the largest supported piece count on success. Use `<empty>` to disable probing.
+Startup initializes Fathom silently. Changing `SyzygyPath` stops any active search and clears the transposition table, even if the new path is empty or fails to load. A successful load reports the largest supported piece count. Use `<empty>` to disable probing.
 
 ### Position Parsing
 
@@ -299,13 +299,17 @@ If a move cannot be matched against the legal move list, `parse_move()` returns 
 
 ### Self-Tests and Benchmarks
 
-Send `test` to stop any current search or perft and run the suite synchronously. It checks startup tables, board state and undo, move generation, perft statistics, evaluation, SEE, ordering, transposition tables, time controls, search, Lazy SMP, Polyglot and Syzygy. Regression tests cover staged generation, quiet checks, ProbCut bounds and board restoration, stalemate before pruning cutoffs, insufficient material, TT reuse and isolation near the 50-move limit and score conversion at the undo stack limit. The tests use private boards, workers and hash tables. They temporarily disable book moves during search and restore the original `OwnBook` setting.
+Send `test` to stop any current search or perft and run the suite synchronously. It checks startup tables, board state and undo, move generation, perft statistics, evaluation, SEE, ordering, transposition tables, time controls, search, Lazy SMP, Polyglot and Syzygy. Regression tests cover staged generation, underpromotion ordering, capture history aging, continuation history across null moves, pawn correction, quiet checks, ProbCut bounds and board restoration. They also check root draws, stalemate before pruning cutoffs, insufficient material, TT aging and replacement, clock isolation near the 50-move limit and score conversion at the undo stack limit. The tests use private boards, workers and hash tables. They temporarily disable book moves during search and restore the original `OwnBook` setting.
 
-Each group reports `PASS`, `FAIL` or `SKIP`. The last line starts with `info string test PASS` or `info string test FAIL` and gives the counts. A live book probe needs an enabled book with a starting position entry. The live Syzygy test needs KQvK WDL and DTZ files and is skipped when Syzygy is unavailable.
+Each group reports `PASS`, `FAIL` or `SKIP`. The last line starts with `info string test PASS` or `info string test FAIL` and gives the counts. A live book probe needs an enabled book with a starting position entry. The live KQvK tests need `KQvK.rtbw` for WDL and additionally `KQvK.rtbz` for the root move. Missing files skip only the probes that depend on them.
 
 The `info string bench` lines report nodes, elapsed milliseconds and NPS. Perft uses startpos at depth 5 and Kiwipete at depth 4. The search benchmark uses three positions at depth 10 with one thread and a fresh 4 MB hash table for each position. Speed is informational and varies with hardware and system load.
 
-To also check the UCI process, run `python3 tests/test_uci.py /path/to/Saherator`. This standard-library script runs the built-in suite, checks protocol responses, mate reporting in long games, rejected commands, position preservation and cancellation, and exits with a nonzero status on failure.
+Run `python3 tests/test_uci.py /path/to/Saherator` for the full suite. The script uses only the Python standard library and exits with a nonzero status on failure. It runs the internal tests with a temporary Polyglot book and checks protocol responses, 35 KQvK mates in two at depth 3, mate reporting in long games, cumulative ponder statistics, rejected commands, position preservation and cancellation.
+
+The script looks for local tables in `tablebases/syzygy-3-5`. It checks terminal scores and immediate and next-turn repetitions using a temporary Polyglot book. When both KQvK files are available, it also tests avoiding repetition in a win and securing an immediate draw in a loss. It checks empty path entries and uses temporary WDL-only directories for KRvK and KQvK when those files are available. It also enables the local tables for the main self-test run when KQvK WDL is present. With `KRvK.rtbw` it checks that a previously cached ordinary score cannot hide a win after a capture, and that disabling Syzygy or selecting a missing path clears the cached win. With `KRvKB.rtbw` as well, it checks the corresponding draw.
+
+The release workflow adds `--release-version <tag>`. Before changing any UCI options, the script verifies the engine name and tag, checks that `BookFile` defaults to `<embedded>` and requires a legal starting move at depth 0 from a `go depth 1` request. A missing book entry would trigger normal search at depth 1 and fail the check.
 
 ### Perft
 
@@ -344,7 +348,7 @@ After each completed iteration the worker passes a `SearchInfo` record to the UC
 info depth <d> score cp <n> time <ms> nodes <n> nps <n> pv <moves...>
 ```
 
-The principal variation (PV) starts with the selected root move and follows legal moves from the transposition table. Forced mates use `score mate <n>`. A negative value means the engine faces mate. Early root results, such as a book hit, report only depth 0 and the score.
+The principal variation (PV) starts with the selected root move and follows legal moves from the transposition table. Both PV and ponder lookups use the iteration depth minus the plies already played for [clock-sensitive keys](#transposition-table), regardless of the output length. Forced mates use `score mate <n>`. A negative value means the engine faces mate. Early root results, such as a book hit, report only depth 0 and the score.
 
 During a ponder search, `ponderhit` resumes normal timing and `stop` ends the search. In infinite mode the worker waits for `stop` before returning a move, even after a book hit, a tablebase hit or the final iteration. A `ponderhit` leaves infinite mode active.
 
@@ -420,11 +424,11 @@ Polyglot uses its own Zobrist key layout, so the module computes a Polyglot key 
 
 It decodes Polyglot's compact move into the engine's packed `Move` representation and checks it against the legal moves for the position. This includes handling Polyglot castling moves, which encode the king moving to the rook's square, and promotions. The reverse encoder is also available for converting engine moves to Polyglot move values.
 
-For a matching position, the module ignores zero-weight or illegal book moves and makes a random weighted choice among the remaining legal moves. If there is no matching position or no usable move, search proceeds normally.
+The engine ignores zero-weight and illegal book moves. At the root it also excludes moves that would cause threefold repetition, let the opponent complete a threefold repetition on the next move, or trigger a 50-move draw. Checkmate on the 100th halfmove still takes precedence. It samples the remaining moves by weight. If none remain, normal search can still choose a draw.
 
 ### Search Behavior
 
-The main worker probes the book after the root tablebase probe and before the single-move shortcut. A legal book hit skips iterative deepening. The usual [ponder and infinite search rules](#search-integration) still apply.
+The main worker probes the book after the root tablebase probe and before the single-move shortcut. A legal book hit skips iterative deepening. As with the forced-move shortcut, the engine scores the resulting position from the original side’s perspective. Checkmate and draws take precedence over static evaluation. The usual [ponder and infinite search rules](#search-integration) still apply.
 
 ### Runtime Book Selection through UCI
 
@@ -449,7 +453,7 @@ cmake -S . -B build-embedded \
 cmake --build build-embedded --config Release
 ```
 
-`SAHERATOR_OPENING_BOOK_FILE` defaults to `${PROJECT_SOURCE_DIR}/opening-book/komodo.bin`. When embedding is enabled, CMake checks that the file exists and contains complete 16-byte records, then generates a header in the build directory containing the book bytes. The executable loads that data when `BookFile` is `<embedded>`, so the `.bin` file is only needed at build time. `BookFile` can still be changed through UCI to use an external book instead. Configure again after changing the input book so the generated embedded data is refreshed.
+`SAHERATOR_OPENING_BOOK_FILE` defaults to `${PROJECT_SOURCE_DIR}/opening-book/komodo.bin`. When embedding is enabled, CMake checks that the file exists and contains complete 16-byte records, then generates a header in the build directory containing the book bytes. The executable loads that data when `BookFile` is `<embedded>`, so the `.bin` file is only needed at build time. `BookFile` can still be changed through UCI to use an external book instead. CMake tracks the input book and the list of source files in `src/`. A normal build automatically reconfigures after the book changes or a source file is added or removed.
 
 ---
 
@@ -463,13 +467,19 @@ Set the UCI option to the directory containing the `.rtbw` (WDL) and `.rtbz` (DT
 setoption name SyzygyPath value tablebases/syzygy-3-5
 ```
 
-Use `setoption name SyzygyPath value <empty>` to disable tablebases. A colon-separated path list is supported on Unix-like systems. Use semicolons on Windows when combining directories.
+Use `setoption name SyzygyPath value <empty>` to disable tablebases. A colon-separated path list is supported on Unix-like systems. Use semicolons on Windows when combining directories. Empty entries, including those after trailing separators, are ignored.
 
 At the root, Fathom can probe even in check. A successful probe supplies a legal move and a win, draw or loss result, using DTZ data to account for the fifty-move rule. Castling rights, too many pieces or missing required files prevent a hit.
 
+Fathom does not receive game history. The engine checks whether a winning move completes a threefold repetition or lets the opponent complete one on the next turn. If either is possible, it looks for a win that avoids both and has the shortest distance to a pawn move, capture or mate (DTZ). If none remains, it keeps the original move and scores a draw.
+
+In a tablebase loss, the engine takes a repetition it can complete immediately. It cannot rely on the opponent choosing to repeat. This history check covers the root move and one reply.
+
 Inside regular search and quiescence, WDL probes additionally require a zero halfmove clock and a side to move that is out of check. Wins and losses receive decisive scores adjusted by ply. Cursed wins and blessed losses count as draws.
 
-Search stores successful WDL probes as exact entries at depth 101. Only a position with a zero halfmove clock can reuse this score. A matching entry can avoid another probe when [transposition table](#transposition-table) cutoffs are allowed.
+Search stores successful WDL probes as exact [transposition table](#transposition-table) entries at depth 101. A zero halfmove clock allows direct reuse of a cached WDL result, including at PV nodes. A nonzero clock makes search ignore that entry.
+
+Early clocks can share a key. For example, a quiet king move and a king capture can reach the same piece placement with different clocks. After the capture resets the clock, search checks for a WDL result before accepting any ordinary TT cutoff. If probing is unavailable or fails, the usual TT rules still apply.
 
 Fathom is included under its MIT license in `third_party/fathom`. The Syzygy files themselves remain a separate user-managed download.
 
@@ -649,10 +659,10 @@ SearchResult find_best_move(Board &board, int maxDepth = MAX_SEARCH_DEPTH,
 The worker follows this sequence.
 
 1. If the root has no legal moves, the worker returns no move (`bestmove 0000`) and scores checkmate or stalemate.
-2. With bare kings or a single minor piece between them, return the first legal move and a draw score.
+2. On threefold repetition, a halfmove clock of at least 100, or [insufficient material](#repetition-and-draw-detection), return the first legal move and a draw score.
 3. Probe the root tablebase through Fathom and return the move on a hit.
 4. Probe the opening book and return the book move if it appears in the legal move list.
-5. With one legal move, ordinary clock-based play returns it immediately. Fixed `movetime` and depth-only searches skip this shortcut.
+5. With one legal move, ordinary clock-based play returns it immediately. The worker scores terminal results after the move and otherwise reports the resulting static evaluation from the original side’s perspective. Fixed `movetime` and depth-only searches skip this shortcut.
 6. Start iterative deepening.
 7. Fall back to the first legal move if the search stopped before producing a result.
 8. Use the second legal move in the PV as the ponder reply, if available.
@@ -682,14 +692,14 @@ int negamax(Board &board, int depth, int alpha, int beta);
 2. Insufficient material, repetition and 50-move draw checks.
 3. At the board history or search ply limit, resolve mate and stalemate before using static evaluation.
 4. Mate distance pruning.
-5. Transposition table probe.
-6. Tablebase probe.
+5. Look up the TT entry and reuse a valid cached WDL score.
+6. Probe Syzygy when eligible, then consider ordinary TT cutoffs if no WDL result is available.
 7. Static evaluation, [pawn correction](#pawn-correction-history) and the improving flag, all skipped in check.
 8. Reverse futility pruning, null move pruning, ProbCut, internal iterative reduction.
 9. Move generation, ordering and the move loop.
 10. Update pawn correction history when applicable and store the result in the transposition table.
 
-A **PV node** has a window wider than one point. Regular search still uses the TT move for ordering at a PV node, but skips TT score cutoffs. The search is fail-soft, so the returned score can fall outside the window.
+A **PV node** has a window wider than one point. Regular search still uses the TT move for ordering at a PV node, but skips ordinary TT score cutoffs. The search is fail-soft, so the returned score can fall outside the window.
 
 When the search can reach halfmove 99 (`halfmove + depth >= 99`), the [50-move safeguards](#repetition-and-draw-detection) take precedence over the usual pruning and reduction rules below.
 
@@ -722,7 +732,7 @@ At depth zero, quiescence reduces the horizon effect by exploring captures, prom
 - repetition and 50-move draw detection
 - TT and tablebase probing
 - stand-pat evaluation
-- [capture ordering](#move-ordering) by the zero SEE threshold, then MVV-LVA
+- [capture ordering](#move-ordering) by the zero SEE threshold, then MVV-LVA and [capture history](#capture-history)
 - SEE pruning for negative exchanges
 - delta pruning when stand-pat plus the captured piece’s middlegame value and a 200 cp margin cannot exceed alpha
 
@@ -775,7 +785,7 @@ For a new key, the table fills an empty slot first. When both slots are occupied
 - move ordering
 - extracting the principal variation and ponder move
 
-Mate and tablebase scores are stored relative to the node and converted back when read. Regular search permits score cutoffs only at non-PV nodes with sufficient stored depth. Quiescence can use matching bounds even with a full window. See [Syzygy](#syzygy-endgame-tablebases) for WDL caching.
+Mate and tablebase scores are stored relative to the node and converted back when read. Regular search permits ordinary TT score cutoffs only at non-PV nodes with sufficient stored depth. Quiescence can use matching bounds even with a full window. See [Syzygy](#syzygy-endgame-tablebases) for WDL caching.
 
 ### Move Ordering
 
@@ -891,7 +901,9 @@ The first retry widens the failed side by 20 cp. The widening step grows by half
 
 ### Repetition and Draw Detection
 
-Search scores a branch as drawn under any of these conditions.
+At the root, search checks for checkmate and stalemate first. If a legal move exists, a third occurrence of the position, a halfmove clock of 100 or more, or insufficient material produces a depth-0 draw before tablebase and book probes. The engine still returns a legal move.
+
+During search, a branch scores as drawn under any of these conditions.
 
 - only the kings remain, optionally with a single bishop or knight in total
 - a position repeats **inside the search tree** (a single repetition is treated as a draw)
@@ -1005,7 +1017,7 @@ Search skips the next iteration if elapsed time plus 40% of its predicted cost r
 
 Pondering suspends both clock deadlines.
 
-The engine ignores `ponderhit` unless it is pondering. On a valid `ponderhit`, search restores the nominal soft deadline in clock mode, restarts the budget clock and then clears the pondering flag. The hard limit stays unchanged.
+The engine ignores `ponderhit` unless it is pondering. On a valid `ponderhit`, search restores the nominal soft deadline in clock mode, restarts the budget clock and then clears the pondering flag. The hard limit stays unchanged. The timing regression test lets the original budget expire during pondering and verifies that the restarted budget is available before it expires again. UCI `time`, `nodes` and `nps` cover the entire search, including time spent pondering.
 
 ---
 

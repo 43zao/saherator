@@ -32,7 +32,7 @@ Built with passion as a learning project that connects my career with my favorit
 - Lazy static exchange evaluation (SEE) in main search and threshold SEE in quiescence
 - Quiescence search with promotions, check evasions, stalemate detection and delta pruning
 - Dynamically allocated transposition table with 2-way buckets, generation aging and clock-aware keys near the 50-move limit
-- [Pawn correction history](docs/documentation.md#pawn-correction-history) in main search and quiescence
+- Pawn correction history in main search and quiescence
 - Draw detection for bare kings and a single bishop or knight against a bare king
 - Lazy SMP with up to 64 search threads and a shared transposition table
 
@@ -62,14 +62,14 @@ All 1,000 games were played in fastchess at 60+0.6 with one thread and 256 MB of
 
 ## Building
 
-Build with CMake, a C++17 compiler and a C compiler with C11 atomics for Fathom.
+Build with CMake 3.14 or newer, a C++17 compiler and a C compiler with C11 atomics for Fathom.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
 ```
 
-Local GCC and Clang Release builds use `-march=native` and link-time optimization by default. To disable both for a portable build, add `-DSAHERATOR_NATIVE_OPTIMIZATION=OFF` to the first command. This is also how the release workflow builds the downloadable binaries.
+Local GCC and Clang Release builds use `-march=native` and link-time optimization by default. To disable both for a portable build, add `-DSAHERATOR_NATIVE_OPTIMIZATION=OFF` to the first command. This is also how the release workflow builds the downloadable binaries. Before publication, the release workflow checks each Linux and Windows binary’s UCI version and embedded opening book, then runs the engine and UCI tests.
 
 For example, tag `v1.2.3` produces `Saherator-v1.2.3-linux-x64` and `Saherator-v1.2.3-windows-x64.exe`. Both report `id name Saherator v1.2.3` over UCI. Local builds keep the executable name `Saherator` and use the Git description at CMake configure time, falling back to `dev` without Git metadata. Set `-DSAHERATOR_VERSION=v1.2.3` to supply a version explicitly.
 
@@ -138,7 +138,7 @@ For the file format, runtime configuration, and supported UCI options, see [Open
 
 ## Testing
 
-Send `test` in the UCI console to run the [correctness checks and NPS benchmarks](docs/documentation.md#self-tests-and-benchmarks). Run `python3 tests/test_uci.py /path/to/Saherator` for the full suite with UCI integration checks.
+Send `test` in the UCI console to run the [correctness checks and NPS benchmarks](docs/documentation.md#self-tests-and-benchmarks). Run `python3 tests/test_uci.py /path/to/Saherator` for the full suite with UCI integration checks. To reproduce the release checks, append `--release-version` followed by the expected Git tag.
 
 Use `go perft 5` for a move-by-move divide of the current position. The engine still answers `isready` while counting. Send `stop` to cancel.
 

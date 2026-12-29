@@ -1,5 +1,6 @@
 #pragma once
 #include "movegen.h"
+#include <functional>
 #include <string>
 
 // Reads Polyglot opening books and converts their moves to/from
@@ -31,7 +32,8 @@ namespace Saherator::OpeningBook
     // converts an engine move back to the Polyglot 16-bit move encoding
     U16 encode_polyglot_move(const Board &board, Move engineMove);
 
-    // selects a legal book move for the position, weighted by book frequency
-    bool probe(const Board &board, Move &engineMove);
+    // exclude draws and moves allowing a repetition reply before weighting the remaining legal book moves
+    bool probe(const Board &board, Move &engineMove,
+               const std::function<bool(Move)> &draws = {});
 
 } // namespace Saherator::OpeningBook

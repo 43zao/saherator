@@ -144,7 +144,8 @@ namespace Saherator::TimeMan
         lastIterationNs = 0;
         smoothedGrowthFactor = 2.50;
         install_budget(board, allocate_position_time(board, rootMoves));
-        searchStartNs.store(current_time_ns(), std::memory_order_relaxed);
+        searchStartNs = current_time_ns();
+        budgetStartNs.store(searchStartNs, std::memory_order_relaxed);
     }
 
     void TimeManager::ponderhit()
@@ -152,13 +153,12 @@ namespace Saherator::TimeMan
         // restore the initial soft limit on ponderhit and restart the clock
         if (clock_mode())
             softTimeMs.store(optimumTimeMs.load(std::memory_order_relaxed), std::memory_order_relaxed);
-        searchStartNs.store(current_time_ns(), std::memory_order_relaxed);
+        budgetStartNs.store(current_time_ns(), std::memory_order_relaxed);
     }
 
     S64 TimeManager::elapsed_ms() const
     {
-        const auto start = searchStartNs.load(std::memory_order_relaxed);
-        return std::max<S64>(1, (current_time_ns() - start) / 1000000);
+        return std::max<S64>(1, (current_time_ns() - searchStartNs) / 1000000);
     }
 
     void TimeManager::install_budget(const Board &board, int ms)
@@ -241,7 +241,7 @@ namespace Saherator::TimeMan
         const int timeLimit = allocatedTimeMs.load(std::memory_order_relaxed);
         if (timeLimit <= 0) return false;
 
-        const S64 start = searchStartNs.load(std::memory_order_relaxed);
+        const S64 start = budgetStartNs.load(std::memory_order_relaxed);
         const S64 elapsed = current_time_ns() - start;
 
         return elapsed >= static_cast<S64>(timeLimit) * 1000000;
@@ -256,7 +256,7 @@ namespace Saherator::TimeMan
         if (hardLimitMs <= 0) return false;
 
         const S64 elapsedNs =
-            current_time_ns() - searchStartNs.load(std::memory_order_relaxed);
+            current_time_ns() - budgetStartNs.load(std::memory_order_relaxed);
         const S64 softLimitNs = static_cast<S64>(softLimitMs) * 1000000;
 
         if (elapsedNs >= softLimitNs) return true;

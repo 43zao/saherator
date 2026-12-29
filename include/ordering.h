@@ -20,7 +20,8 @@ namespace Saherator::Ordering
     constexpr int FIRST_KILLER_SCORE = 800000;
     constexpr int SECOND_KILLER_SCORE = 799000;
     constexpr int LOSING_CAPTURE_SCORE = -50000;
-    constexpr int UNDERPROMOTION_SCORE = -100000;
+    // Leave room for a queen loss plus an enemy promotion on the recapture.
+    constexpr int UNDERPROMOTION_SCORE = -150000;
 
     // capture and history weights
 
