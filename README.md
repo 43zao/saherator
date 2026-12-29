@@ -4,7 +4,7 @@ A bitboard-based chess engine written from scratch in C++17.
 
 Built with passion as a learning project that connects my career with my favorite pastime. :]
 
-[v1.6.0 estimated at ~2900 Elo on the CCRL Blitz scale](#playing-strength) (single-threaded)
+[v1.8.1 - Estimated single-threaded strength of ~3050 Elo on the CCRL Blitz scale!](#playing-strength)
 
 [Challenge Šaherator on Lichess!](https://lichess.org/@/saherator)
 
@@ -46,19 +46,22 @@ Built with passion as a learning project that connects my career with my favorit
 
 ## Playing strength
 
-Šaherator v1.6.0 had an estimated single-threaded strength of **~2900 Elo** on the CCRL Blitz scale. It finished 19 Elo behind Stash 25.0, rated 2932 on the [CCRL Blitz list](https://computerchess.org.uk/404/rating_list_all.html) on December 22, 2026, and scored 48.50% against Stockfish set to 2900.
+### v1.8.1 · December 2026
 
-All 1,000 games were played in fastchess at 60+0.6 with one thread and 256 MB of hash per engine. Openings came from `8moves_v3.pgn`. Results are from Šaherator's perspective.
+Šaherator v1.8.1 has an estimated strength of **~3050 Elo** on the [CCRL Blitz scale](https://computerchess.org.uk/404/rating_list_all.html). Šaherator scored **53.35%** across 1,000 games against five full-strength opponents.
 
-| Opponent | Games | Wins | Draws | Losses | Score | Elo difference |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Stash 23.0 | 200 | 75 | 88 | 37 | 59.50% | +66.82 ± 38.47 |
-| Stash 25.0 | 200 | 49 | 91 | 60 | 47.25% | −19.13 ± 34.91 |
-| Stockfish 2800<sup>*</sup> | 200 | 98 | 31 | 71 | 56.75% | +47.19 ± 46.5 |
-| Stockfish 2865<sup>*</sup> | 200 | 85 | 48 | 67 | 54.50% | +31.35 ± 41 |
-| Stockfish 2900<sup>*</sup> | 200 | 73 | 48 | 79 | 48.50% | −10.43 ± 43.5 |
+| Opponent | CCRL Blitz | Games | Wins | Draws | Losses | Score | Implied Elo |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stash 25.0 | 2932 | 200 | 80 | 87 | 33 | 61.75% | 3015 |
+| Stash 27.0 | 3049 | 200 | 68 | 82 | 50 | 54.50% | 3080 |
+| Stash 28.0 | 3082 | 200 | 45 | 89 | 66 | 44.75% | 3045 |
+| Patricia 1.0 | 3046 | 200 | 63 | 78 | 59 | 51.00% | 3053 |
+| Gyatso 1.3.0 | 3053 | 200 | 73 | 73 | 54 | 54.75% | 3086 |
+| **Total** | | **1,000** | **329** | **409** | **262** | **53.35%** | **3055** |
 
-<sup>*</sup> Stockfish's `UCI_Elo` settings approximate playing strength. Both Stash versions played at full strength.
+Each match used fastchess at 60+0.6 with one thread and 256 MB of hash per engine. Each engine played both colors from 100 openings drawn from `8moves_v3.pgn`.
+
+The weighted estimate is 3055 Elo (approximate 95% confidence interval of 3039–3072). Each match is weighted by the inverse variance of its Elo difference, calculated from opening pairs. The interval covers sampling uncertainty assuming fixed opponent ratings and independent pairs. Three opponents belong to the same engine family.
 
 ## Building
 
@@ -71,7 +74,7 @@ cmake --build build --config Release
 
 Local GCC and Clang Release builds use `-march=native` and link-time optimization by default. To disable both for a portable build, add `-DSAHERATOR_NATIVE_OPTIMIZATION=OFF` to the first command. This is also how the release workflow builds the downloadable binaries. Before publication, the release workflow checks each Linux and Windows binary’s UCI version and embedded opening book, then runs the engine and UCI tests.
 
-For example, tag `v1.2.3` produces `Saherator-v1.2.3-linux-x64` and `Saherator-v1.2.3-windows-x64.exe`. Both report `id name Saherator v1.2.3` over UCI. Local builds keep the executable name `Saherator` and use the Git description at CMake configure time, falling back to `dev` without Git metadata. Set `-DSAHERATOR_VERSION=v1.2.3` to supply a version explicitly.
+For example, tag `v1.8.1` produces `Saherator-v1.8.1-linux-x64` and `Saherator-v1.8.1-windows-x64.exe`. Both report `id name Saherator v1.8.1` over UCI. Local builds keep the executable name `Saherator` and use the Git description at CMake configure time, falling back to `dev` without Git metadata. Set `-DSAHERATOR_VERSION=v1.8.1` to supply a version explicitly.
 
 The default build embeds `opening-book/komodo.bin`. You only need the file at build time. Syzygy tablebases stay external.
 

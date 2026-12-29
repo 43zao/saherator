@@ -1020,6 +1020,17 @@ namespace Saherator::Search
 
             if (!completed)
             {
+                // A partial root search establishes only a lower bound. If the
+                // move changed, publish it without walking the TT after stop.
+                if (id == 0 && current.bestMove != best.bestMove)
+                {
+                    const U64 nodes = state.nodes + (pool ? pool->nodes() : 0);
+                    SearchInfo info{depth, current.score, state.rootPly, nodes, timer.elapsed_ms()};
+                    info.lowerBound = true;
+                    info.pv[0] = current.bestMove;
+                    info.pvLength = 1;
+                    report(info);
+                }
                 best = current;
                 best.depth = depth;
                 state.rootBestMove = best.bestMove;

@@ -76,6 +76,7 @@ namespace Saherator::UCI
         std::ostringstream os;
         os << "info depth " << info.depth
            << " score " << score_string(info.score, info.rootPly);
+        if (info.lowerBound) os << " lowerbound";
         if (info.depth > 0)
         {
             os << " time " << info.elapsedMs

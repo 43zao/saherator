@@ -286,13 +286,17 @@ async def check_engine(engine, release_version):
     # Infinite mode ignores the supplied deadline and still waits for stop.
     send("position startpos")
     send("go infinite movetime 1")
-    await until("info depth 1 ")
+    search_lines = await until("info depth 1 ")
     await asyncio.sleep(0.1)
     send("isready")
     output = await until("readyok")
     require(not any(line.startswith("bestmove ") for line in output), output)
     send("stop")
-    await until("bestmove ")
+    search_lines.extend(output)
+    search_lines.extend(await until("bestmove "))
+    # A stopped iteration may replace the last completed iteration's move.
+    last_pv = next(line for line in reversed(search_lines) if " pv " in line)
+    require(last_pv.split(" pv ")[1].split()[0] == search_lines[-1].split()[1], search_lines)
 
     send(f"setoption name Hash value {min_hash}")
     send("setoption name Threads value 2")

@@ -47,6 +47,7 @@ namespace Saherator::Search
         S64 elapsedMs = 0;
         Move pv[MAX_PV]{};
         int pvLength = 0;
+        bool lowerBound = false;
     };
 
     using InfoHandler = std::function<void(const SearchInfo &)>;

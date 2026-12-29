@@ -350,6 +350,8 @@ info depth <d> score cp <n> time <ms> nodes <n> nps <n> pv <moves...>
 
 The principal variation (PV) starts with the selected root move and follows legal moves from the transposition table. Both PV and ponder lookups use the iteration depth minus the plies already played for [clock-sensitive keys](#transposition-table), regardless of the output length. Forced mates use `score mate <n>`. A negative value means the engine faces mate. Early root results, such as a book hit, report only depth 0 and the score.
 
+If an interrupted iteration changes the selected move, the main worker reports a final one-move PV with `lowerbound` after the score. The depth on that line is the interrupted depth.
+
 During a ponder search, `ponderhit` resumes normal timing and `stop` ends the search. In infinite mode the worker waits for `stop` before returning a move, even after a book hit, a tablebase hit or the final iteration. A `ponderhit` leaves infinite mode active.
 
 ### Time Control Commands
