@@ -4,12 +4,19 @@
 #include <atomic>
 #include <cstddef>
 #include <memory>
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#include <xmmintrin.h>
+#endif
 
 // Caches search scores, bounds and best moves by position and halfmove clock.
 // Uses search depth and entry age to decide which of two entries to replace.
 
 namespace Saherator::TT
 {
+    // =========================================
+    // TABLE SIZE AND ENTRIES
+    // =========================================
+
     // default transposition table size in MB
 
     constexpr int DEFAULT_HASH_SIZE = 16;
@@ -37,7 +44,11 @@ namespace Saherator::TT
 
     static_assert(sizeof(TTEntry) == 16, "Unexpected TTEntry size");
 
-    // share early positions unless the search can reach the last reversible ply
+    // =========================================
+    // POSITION KEYS AND SCORE CONVERSION
+    // =========================================
+
+    // include the clock from halfmove 80 or sooner if the search can reach halfmove 99
     constexpr int CLOCK_KEY_START = FIFTY_MOVE_PLIES - 20;
 
     inline U64 key(const Board &board, int depth = 0)
@@ -48,7 +59,8 @@ namespace Saherator::TT
         return board.zobrist ^ (0x9e3779b97f4a7c15ULL * board.halfmove);
     }
 
-    // mate and tablebase scores are stored relative to the node, not the root
+    // the same position can be reached at a different ply
+    // remove the distance already searched and add it back on probe
 
     inline int score_to_tt(int score, int ply)
     {
@@ -64,20 +76,42 @@ namespace Saherator::TT
         return score;
     }
 
+    // =========================================
+    // TRANSPOSITION TABLE
+    // =========================================
+
     class Table
     {
+#if defined(__linux__) || defined(_WIN32)
+        // request large pages before initializing the TT entries
+        template<class T>
+        struct TableAllocator
+        {
+            using value_type = T;
+            TableAllocator() = default;
+            template<class U> TableAllocator(const TableAllocator<U> &) noexcept {}
+
+            T *allocate(std::size_t count);
+            void deallocate(T *ptr, std::size_t) noexcept;
+            bool operator==(const TableAllocator &) const noexcept { return true; }
+            bool operator!=(const TableAllocator &) const noexcept { return false; }
+        };
+
+        std::vector<TTEntry, TableAllocator<TTEntry>> entries;
+#else
         std::vector<TTEntry> entries;
+#endif
         U8 generation = 0;
 
         int priority(const TTEntry &entry) const
         {
+            // generation wraps every 64 searches, each generation ages the entry by 4 plies
             const int age = (generation + 64 - entry.generation) % 64;
             return entry.depth - 4 * age;
         }
 
-        // striped locks for thread-safe TT access;
-        // contention costs a miss or a skipped store, never a wait;
-        // single-thread searches bypass this
+        // a busy stripe => skip the probe or store instead of waiting
+        // single-thread searches can skip locking altogether
 
         static constexpr std::size_t STRIPES = 1 << 16;
         struct Stripe { std::atomic_flag busy = ATOMIC_FLAG_INIT; };
@@ -100,6 +134,7 @@ namespace Saherator::TT
 
         std::size_t bucket(U64 key) const
         {
+            // clear the low bit so both entries share the same bucket index
             return static_cast<std::size_t>(key & (entries.size() - 1)) & ~std::size_t{1};
         }
 
@@ -109,9 +144,33 @@ namespace Saherator::TT
 
         // call these only when all search threads are idle
 
-        void resize(int hashSizeMB);
+        // returns the allocated size after rounding down to a power of two
+        int resize(int hashSizeMB);
         void clear();
         void set_shared(bool shared);
+
+        // prefetch without reading the entry or locking the stripe
+        void prefetch(U64 key) const
+        {
+#if defined(__GNUC__) || defined(__clang__)
+            __builtin_prefetch(&entries[bucket(key)], 0, 1);
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+            _mm_prefetch(reinterpret_cast<const char *>(&entries[bucket(key)]), _MM_HINT_T2);
+#else
+            (void)key;
+#endif
+        }
+
+        // predict the child bucket before make_move, special moves can miss
+        void prefetch_child(const Board &board, Move move) const
+        {
+            const int piece = move_piece(move);
+            const int to = move_to(move);
+            const int captured = move_captured(move);
+            U64 hint = board.zobrist ^ zobSide ^ zobPiece[piece][move_from(move)] ^ zobPiece[piece][to];
+            if (captured != EMPTY) hint ^= zobPiece[captured][to];
+            prefetch(hint);
+        }
 
         // copy the hit so callers never hold a pointer into a replaceable bucket
         bool probe(U64 key, TTEntry &hit)
@@ -146,6 +205,7 @@ namespace Saherator::TT
                 // do not let a shallow result overwrite a deeper one
                 if (depth < same->depth) return;
 
+                // a new bound without a move can still use the old move for ordering
                 const Move keep = same->bestMove;
                 same->depth = depth;
                 same->score = score;

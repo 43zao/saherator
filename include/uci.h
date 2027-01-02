@@ -12,7 +12,7 @@
 // The engine handles commands on the main thread and runs searches
 // on a separate thread with an optional pool of helpers.
 
-// CURRENTLY SUPPORTED COMMANDS:
+// Supported UCI commands and engine-specific commands
 // uci
 // isready
 // setoption (ponder / threads / hash / ownbook / bookfile / syzygypath)
@@ -22,8 +22,8 @@
 // ponderhit
 // stop
 // quit
-// test     --> correctness checks and benchmarks
-// d        --> debug command, prints the board
+// test (correctness checks and benchmarks)
+// d (print the board and FEN)
 
 namespace Saherator::UCI
 {
@@ -50,17 +50,22 @@ namespace Saherator::UCI
 
         void uci_print(const std::string &s);
         void print_search_info(const Search::SearchInfo &info);
+
         void search_worker(Board board, int depth);
         void perft_worker(Board board, int depth);
         void stop_search_thread();
+
         void handle_setoption(std::istringstream &iss);
         void handle_position(std::istringstream &iss);
         void handle_go(std::istringstream &iss);
+
+        void set_check_option(const std::string &optionId, const std::string &value);
+        void set_threads(const std::string &value);
+        void set_hash(const std::string &value, bool hasValueToken);
+        void set_path_option(const std::string &optionId, std::string value, bool hasValueToken);
     };
 
-    // conversion between UCI notation and internal move representation
-
-    using Saherator::move_to_string;
+    // match the coordinates and promotion suffix against the legal moves
     Move parse_move(const Board &board, const std::string &str);
 
 } // namespace Saherator::UCI

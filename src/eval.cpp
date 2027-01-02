@@ -1,13 +1,17 @@
 #include "eval.h"
 #include "movegen.h"
 #include "utils.h"
+#include <algorithm>
+#include <array>
+#include <cstdlib>
 
 namespace Saherator::Eval
 {
     // =========================================
-    // TUNED PIECE-SQUARE TABLES (a1 = 0)
+    // TUNED PIECE-SQUARE TABLES
     // =========================================
 
+    // square indices start at a1 = 0
     static constexpr int mgPawnTable[64] = {
         0, 0, 0, 0, 0, 0, 0, 0,
         -27, -24, -25, -21, -24, 5, 17, -27,
@@ -140,6 +144,10 @@ namespace Saherator::Eval
         -55, -18, -9, 13, 14, 26, 8, -42
     };
 
+    // =========================================
+    // EVALUATION WEIGHTS
+    // =========================================
+
     static constexpr int passedMg[8] = {
         0, 4, 4, 8, 25, 56, 80, 0
     };
@@ -148,8 +156,34 @@ namespace Saherator::Eval
         0, 0, 6, 34, 58, 97, 85, 0
     };
 
-    static constexpr int mobilityMg[6] = {0, 5, 4, 2, 1, 0};
-    static constexpr int mobilityEg[6] = {0, 6, 6, 5, 7, 0};
+    static constexpr int mobilityMg[6] = {0, 4, 2, 3, 1, 0};
+    static constexpr int mobilityEg[6] = {0, 2, 3, 3, 5, 0};
+
+    // extra penalty for each missing square below the mobility target
+    static constexpr int mobilityTarget[6] = {0, 4, 5, 5, 0, 0};
+    static constexpr int restrictedMg[6] = {0, 2, 3, 0, 0, 0};
+    static constexpr int restrictedEg[6] = {0, 8, 6, 5, 0, 0};
+
+    struct MobilityScore
+    {
+        int mg, eg;
+    };
+
+    // a queen can reach at most 27 squares
+    static constexpr auto mobilityScores = []
+    {
+        std::array<std::array<MobilityScore, 28>, 5> scores{};
+        for (int type = W_N; type <= W_Q; ++type)
+        {
+            for (int n = 0; n <= 27; ++n)
+            {
+                const int missing = std::max(0, mobilityTarget[type] - n);
+                scores[type][n] = {n * mobilityMg[type] - missing * restrictedMg[type],
+                                   n * mobilityEg[type] - missing * restrictedEg[type]};
+            }
+        }
+        return scores;
+    }();
 
     static constexpr int kingAttackWeight[6] = {1, 2, 2, 3, 5, 0};
 
@@ -157,19 +191,34 @@ namespace Saherator::Eval
 
     static constexpr int doubledMg = 12, doubledEg = 18;
     static constexpr int isolatedMg = 13, isolatedEg = 9;
-    static constexpr int connectedMg = 13, connectedEg = 9;
-    static constexpr int phalanxMg = 5, phalanxEg = 5;
+    static constexpr int connectedMg = 18, connectedEg = 4;
+    static constexpr int phalanxMg = 5, phalanxEg = 1;
+    static constexpr int phalanxRankMg = 5, phalanxRankEg = 8;
+    static constexpr int advancedPawnMg = 11, advancedPawnEg = -4;
     static constexpr int supportedPasserMg = 20, supportedPasserEg = 2;
+    static constexpr int loosePieceMg = 10, loosePieceEg = 17;
+    static constexpr int loosePawnMg = 8, loosePawnEg = 34;
+    static constexpr int threatMg = 30, threatEg = 12;
+    static constexpr int pawnThreatMg = 41, pawnThreatEg = 30;
+    static constexpr int minorThreatMg = 9, minorThreatEg = 13;
+    static constexpr int rookThreatMg = 12, rookThreatEg = 20;
     static constexpr int clearPathMg = 2, clearPathEg = 21;
     static constexpr int knightOutpostMg = 23, knightOutpostEg = 16;
     static constexpr int bishopOutpostMg = 23, bishopOutpostEg = 12;
     static constexpr int rookOpenMg = 28, rookOpenEg = 4;
     static constexpr int rookSemiOpenMg = 11, rookSemiOpenEg = 15;
     static constexpr int rookSeventhMg = 4, rookSeventhEg = 37;
-    static constexpr int bishopPairMg = 20, bishopPairEg = 55;
+    static constexpr int bishopOwnPawnMg = -6, bishopOwnPawnEg = -6;
+    static constexpr int bishopEnemyPawnMg = -3, bishopEnemyPawnEg = 1;
+    static constexpr int bishopPairMg = 27, bishopPairEg = 55;
     static constexpr int shelterPawnNear = 8, shelterMissing = -17, shelterPawnFar = 6;
+    static constexpr int overloadedMg = 23, overloadedEg = 18;
+    static constexpr int knightCheckMg = 35, rookCheckMg = 48;
+    static constexpr int bishopCheckMg = 9, bishopCheckEg = 14;
+    static constexpr int queenCheckMg = 20, queenCheckEg = 32;
+    static constexpr int ringPressureMg = 19, weakSquareMg = 5;
     static constexpr int dangerPerAttacker = 3, dangerCap = 120;
-    static constexpr int tempo = 2;
+    static constexpr int tempo = 4;
 
     static constexpr const int *mgPestoTable[6] = {
         mgPawnTable,
@@ -193,15 +242,25 @@ namespace Saherator::Eval
     int egTable[12][64];
 
     // =========================================
-    // POSITIONAL DATA / ATTACK TABLES
+    // POSITIONAL DATA AND ATTACK TABLES
     // =========================================
 
     // phase increments by piece type (pawn, knight, bishop, rook, queen, king)
     static constexpr int gamePhaseInc[6] = {0, 1, 1, 2, 4, 0};
 
     static constexpr int MAX_PHASE = 24;
+    static constexpr U64 DARK_SQUARES = 0xAA55AA55AA55AA55ULL;
 
     static U64 passedMask[2][64];
+
+    struct KingZone
+    {
+        U64 attacks;
+        U64 firstRank;
+        U64 secondRank;
+    };
+
+    static KingZone kingZones[2][64];
 
     inline U64 file_mask(int file)
     {
@@ -223,48 +282,20 @@ namespace Saherator::Eval
     {
         switch (type)
         {
-        case 0:
+        case W_P:
             return MoveGen::get_pawn_attacks(color, sq);
-        case 1:
+        case W_N:
             return MoveGen::get_knight_attacks(sq);
-        case 2:
+        case W_B:
             return MoveGen::get_bishop_attacks(sq, occupied);
-        case 3:
+        case W_R:
             return MoveGen::get_rook_attacks(sq, occupied);
-        case 4:
+        case W_Q:
             return MoveGen::get_bishop_attacks(sq, occupied) |
                    MoveGen::get_rook_attacks(sq, occupied);
         default:
             return MoveGen::get_king_attacks(sq);
         }
-    }
-
-    struct SideInfo
-    {
-        U64 pawnAttacks = 0;
-        U64 attacks[64] = {};
-    };
-
-    inline SideInfo build_side_info(const Board &board, Color color, U64 occupied)
-    {
-        SideInfo info;
-        const int offset = color == WHITE ? 0 : 6;
-
-        // skip the king; its attack map is unused
-        for (int type = 0; type < 5; ++type)
-        {
-            U64 pieces = board.pieces[offset + type];
-            while (pieces)
-            {
-                const int sq = pop_lsb(pieces);
-                const U64 attacks = attacks_from(type, sq, occupied, color);
-                info.attacks[sq] = attacks;
-
-                if (type == 0) info.pawnAttacks |= attacks;
-            }
-        }
-
-        return info;
     }
 
     // =========================================
@@ -291,19 +322,26 @@ namespace Saherator::Eval
         return (pawns & neighbors) != 0;
     }
 
-    inline void evaluate_pawns(const Board &board,
-                               const SideInfo info[2],
-                               U64 occupied,
-                               int &mg,
-                               int &eg)
+    struct PawnEntry
     {
+        U64 white, black;
+        U64 passers;
+        int mg, eg;
+    };
+
+    static constexpr int PAWN_BITS = 11;
+
+    static PawnEntry score_pawns(const Board &board, const U64 pawnAttacks[2])
+    {
+        PawnEntry entry{board.pieces[W_P], board.pieces[B_P], 0, 0, 0};
+        int &mg = entry.mg;
+        int &eg = entry.eg;
+
         for (int color = WHITE; color <= BLACK; ++color)
         {
             const int sign = color == WHITE ? 1 : -1;
-            const int offset = color == WHITE ? 0 : 6;
-            const int enemy = color ^ 1;
-            const U64 pawns = board.pieces[offset];
-            const U64 enemyPawns = board.pieces[enemy == WHITE ? W_P : B_P];
+            const U64 pawns = color == WHITE ? entry.white : entry.black;
+            const U64 enemyPawns = color == WHITE ? entry.black : entry.white;
 
             for (int file = 0; file < 8; ++file)
             {
@@ -325,113 +363,106 @@ namespace Saherator::Eval
             while (remaining)
             {
                 const int sq = pop_lsb(remaining);
-                const int file = sq & 7;
-                const int rank = sq >> 3;
-                const int relativeRank = color == WHITE ? rank : 7 - rank;
                 const U64 bit = square_bb(sq);
 
+                // pawns do not affect the game phase
+                mg += sign * mgTable[color][sq];
+                eg += sign * egTable[color][sq];
+
                 // pawn defended by another friendly pawn
-                if (info[color].pawnAttacks & bit)
+                if (pawnAttacks[color] & bit)
                 {
                     mg += sign * connectedMg;
                     eg += sign * connectedEg;
                 }
 
+                const int relativeRank = color == WHITE ? sq >> 3 : 7 - (sq >> 3);
+                if (relativeRank >= 5)
+                {
+                    mg += sign * 11;
+                    eg -= sign * 4;
+                }
+
                 // phalanx - friendly pawn on an adjacent file and the same rank
                 if (is_phalanx_pawn(pawns, sq))
                 {
-                    mg += sign * phalanxMg;
-                    eg += sign * phalanxEg;
+                    const int advance = std::max(0, relativeRank - 2);
+                    mg += sign * (phalanxMg + advance * phalanxRankMg);
+                    eg += sign * (phalanxEg + advance * phalanxRankEg);
                 }
 
                 // no enemy pawns ahead on this file or either adjacent file
                 if (!(enemyPawns & passedMask[color][sq]))
                 {
+                    entry.passers |= bit;
                     mg += sign * passedMg[relativeRank];
                     eg += sign * passedEg[relativeRank];
 
                     // supported passer
-                    if (info[color].pawnAttacks & bit)
+                    if (pawnAttacks[color] & bit)
                     {
                         mg += sign * supportedPasserMg;
                         eg += sign * supportedPasserEg;
                     }
-
-                    // restrict passedMask to the pawn's file to check for a clear path
-                    const U64 frontFile = passedMask[color][sq] & file_mask(file);
-                    if (!(frontFile & occupied))
-                    {
-                        mg += sign * clearPathMg;
-                        eg += sign * clearPathEg;
-                    }
-
-                    // reduce the bonus if an enemy piece blocks the passer
-                    const int stopSq = color == WHITE ? sq + 8 : sq - 8;
-                    if (stopSq >= 0 && stopSq < 64 &&
-                        (board.occ[enemy] & square_bb(stopSq)))
-                    {
-                        mg -= sign * (passedMg[relativeRank] / 4);
-                        eg -= sign * (passedEg[relativeRank] / 4);
-                    }
                 }
             }
         }
+        return entry;
     }
 
-    // =========================================
-    // PIECE ACTIVITY / OUTPOSTS
-    // =========================================
-
-    inline void evaluate_piece_activity(const Board &board,
-                                        const SideInfo info[2],
-                                        int &mg,
-                                        int &eg)
+    inline void evaluate_pawns(const Board &board, const U64 pawnAttacks[2], int &mg, int &eg)
     {
-        for (int color = WHITE; color <= BLACK; ++color)
+        // an empty entry also works for positions without pawns
+        static thread_local PawnEntry table[1 << PAWN_BITS] = {};
+        const U64 white = board.pieces[W_P];
+        const U64 black = board.pieces[B_P];
+        const U64 hash = pawn_key(board);
+        PawnEntry &entry = table[hash >> (64 - PAWN_BITS)];
+        if (entry.white != white || entry.black != black)
+            entry = score_pawns(board, pawnAttacks);
+
+        mg += entry.mg;
+        eg += entry.eg;
+
+        // check the path and blocker even on a pawn hash hit
+        U64 passers = entry.passers;
+        while (passers)
         {
+            const int sq = pop_lsb(passers);
+            const Color color = (white & square_bb(sq)) ? WHITE : BLACK;
             const int sign = color == WHITE ? 1 : -1;
-            const int offset = color == WHITE ? 0 : 6;
-            const int enemy = color ^ 1;
-            const U64 enemyPawns = board.pieces[enemy == WHITE ? W_P : B_P];
-
-            for (int type = 1; type <= 4; ++type)
+            const U64 frontFile = passedMask[color][sq] & file_mask(sq & 7);
+            if (!(frontFile & board.occ[BOTH]))
             {
-                U64 pieces = board.pieces[offset + type];
-                while (pieces)
+                mg += sign * clearPathMg;
+                eg += sign * clearPathEg;
+            }
+
+            const int stopSq = sq + sign * 8;
+
+            // king distances change even when the pawn structure stays the same
+            const int rank = color == WHITE ? sq >> 3 : 7 - (sq >> 3);
+            if (rank >= 3 && rank < 7)
+            {
+                const auto distance = [stopSq](int king)
                 {
-                    const int sq = pop_lsb(pieces);
+                    return std::max(std::abs((king & 7) - (stopSq & 7)), std::abs(king / 8 - stopSq / 8));
+                };
+                const int own = distance(MoveGen::find_king_sq(board, color));
+                const int enemy = distance(MoveGen::find_king_sq(board, opposite(color)));
+                eg += sign * (rank - 2) * (4 * enemy - 3 * own - 2);
+            }
 
-                    // exclude squares attacked by enemy pawns from mobility
-                    const int mobility = bit_count(info[color].attacks[sq] &
-                                                   ~board.occ[color] &
-                                                   ~info[enemy].pawnAttacks);
-
-                    mg += sign * mobility * mobilityMg[type];
-                    eg += sign * mobility * mobilityEg[type];
-
-                    // knight and bishop outposts
-                    if (type == 1 || type == 2)
-                    {
-                        const int rank = sq >> 3;
-                        const int relativeRank = color == WHITE ? rank : 7 - rank;
-                        const bool supported = (info[color].pawnAttacks & square_bb(sq)) != 0;
-
-                        // only enemy pawns on adjacent files can challenge the outpost
-                        const bool pawnSafe =
-                            !(enemyPawns & passedMask[color][sq] & ~file_mask(sq & 7));
-                        if (relativeRank >= 3 && relativeRank <= 5 && supported && pawnSafe)
-                        {
-                            mg += sign * (type == 1 ? knightOutpostMg : bishopOutpostMg);
-                            eg += sign * (type == 1 ? knightOutpostEg : bishopOutpostEg);
-                        }
-                    }
-                }
+            if (stopSq >= 0 && stopSq < 64 && (board.occ[color ^ 1] & square_bb(stopSq)))
+            {
+                mg -= sign * (passedMg[rank] / 4);
+                eg -= sign * (passedEg[rank] / 4);
             }
         }
     }
 
     // =========================================
-    // ROOKS / BISHOP PAIR
+    // ROOK AND BISHOP EVALUATION
     // =========================================
 
     inline void evaluate_rooks_and_bishops(const Board &board, int &mg, int &eg)
@@ -486,8 +517,6 @@ namespace Saherator::Eval
     // one bishop per side on opposite-coloured squares, no other pieces except kings and pawns
     inline bool is_opposite_bishop_ending(const Board &board)
     {
-        static constexpr U64 DARK_SQUARES = 0xAA55AA55AA55AA55ULL;
-
         const U64 others =
             board.pieces[W_N] | board.pieces[B_N] |
             board.pieces[W_R] | board.pieces[B_R] |
@@ -510,93 +539,226 @@ namespace Saherator::Eval
     // KING SHELTER AND KING DANGER
     // =========================================
 
-    inline U64 king_zone(int kingSq, Color color)
+    static KingZone king_zone(int sq, Color side)
     {
-        U64 zone = MoveGen::get_king_attacks(kingSq);
-        const int file = kingSq & 7;
-        const int rank = kingSq >> 3;
-        const int dir = color == WHITE ? 1 : -1;
-
-        // extend the king zone two ranks forward
-        const int forwardRank = rank + 2 * dir;
-        if (forwardRank >= 0 && forwardRank < 8)
-        {
-            for (int df = -1; df <= 1; ++df)
-            {
-                const int f = file + df;
-                if (f >= 0 && f < 8) zone |= square_bb(forwardRank * 8 + f);
-            }
-        }
-
-        return zone;
+        // the king's file and adjacent files, clipped at the board edges
+        const U64 king = square_bb(sq);
+        const U64 first = MoveGen::get_pawn_attacks(side, sq) |
+                          (side == WHITE ? king << 8 : king >> 8);
+        const U64 second = side == WHITE ? first << 8 : first >> 8;
+        return {MoveGen::get_king_attacks(sq) | second, first, second};
     }
 
-    inline int king_safety_score(const Board &board,
-                                 const SideInfo info[2],
-                                 Color color)
+    inline int shelter_score(const Board &board, Color side)
     {
-        const Color enemy = opposite(color);
-        const int kingSq = MoveGen::find_king_sq(board, color);
-        const int file = kingSq & 7;
-        const int rank = kingSq >> 3;
-        const int dir = color == WHITE ? 1 : -1;
-        const U64 ownPawns = board.pieces[color == WHITE ? W_P : B_P];
+        if (!board.pieces[side == WHITE ? B_Q : W_Q]) return 0;
 
-        int shelter = 0;
-        const bool enemyHasQueen = board.pieces[enemy == WHITE ? W_Q : B_Q] != 0;
-
-        // only score pawn shelter if the opponent has a queen
-        if (enemyHasQueen)
-        {
-            for (int df = -1; df <= 1; ++df)
-            {
-                const int f = file + df;
-                if (f < 0 || f > 7) continue;
-
-                const int r1 = rank + dir;
-                const int r2 = rank + 2 * dir;
-
-                if (r1 >= 0 && r1 < 8 && (ownPawns & square_bb(r1 * 8 + f))) shelter += shelterPawnNear;
-                else if (r1 >= 0 && r1 < 8) shelter += shelterMissing;
-
-                if (r2 >= 0 && r2 < 8 && (ownPawns & square_bb(r2 * 8 + f))) shelter += shelterPawnFar;
-            }
-        }
-
-        const U64 zone = king_zone(kingSq, color);
-        const int enemyOffset = enemy == WHITE ? 0 : 6;
-        int attackers = 0;
-        int attackUnits = 0;
-
-        for (int type = 0; type <= 4; ++type)
-        {
-            U64 pieces = board.pieces[enemyOffset + type];
-            while (pieces)
-            {
-                const int sq = pop_lsb(pieces);
-                const int hits = bit_count(info[enemy].attacks[sq] & zone);
-
-                if (hits)
-                {
-                    ++attackers;
-                    attackUnits += kingAttackWeight[type] + (hits > 1 ? hits - 1 : 0);
-                }
-            }
-        }
-
-        int danger = 0;
-        if (attackers >= 2)
-        {
-            danger = (attackUnits * attackUnits) / 4 + attackers * dangerPerAttacker;
-            if (!enemyHasQueen) danger /= 2;
-            if (danger > dangerCap) danger = dangerCap;
-        }
-
-        return shelter - danger;
+        const KingZone &zone = kingZones[side][MoveGen::find_king_sq(board, side)];
+        const U64 pawns = board.pieces[side == WHITE ? W_P : B_P];
+        return bit_count(zone.firstRank & pawns) * shelterPawnNear +
+               bit_count(zone.firstRank & ~pawns) * shelterMissing +
+               bit_count(zone.secondRank & pawns) * shelterPawnFar;
     }
 
     // =========================================
-    // INIT
+    // PIECE ACTIVITY AND KING ATTACKS
+    // =========================================
+
+    struct KingAttack
+    {
+        int attackers = 0;
+        int units = 0;
+
+        void add(int type, int hits)
+        {
+            attackers += hits != 0;
+            units += (hits != 0) * (kingAttackWeight[type] + hits - 1);
+        }
+
+        int danger(bool hasQueen) const
+        {
+            if (attackers < 2) return 0;
+            int score = units * units / 4 + attackers * dangerPerAttacker;
+            if (!hasQueen) score /= 2;
+            return std::min(score, dangerCap);
+        }
+    };
+
+    struct AttacksByPiece
+    {
+        U64 knights = 0, bishops = 0, rooks = 0, queens = 0;
+        U64 all = 0, twice = 0;
+
+        void add(U64 attacks)
+        {
+            // check for overlap before adding the current piece
+            twice |= all & attacks;
+            all |= attacks;
+        }
+    };
+
+    // count each type of safe check once, regardless of how many squares allow it
+    template<Color side>
+    inline void score_king_pressure(const Board &board, const AttacksByPiece &us,
+                                    const AttacksByPiece &them, int &mg, int &eg)
+    {
+        constexpr int sign = side == WHITE ? 1 : -1;
+        const int king = MoveGen::find_king_sq(board, opposite(side));
+        const U64 ring = MoveGen::get_king_attacks(king);
+
+        // undefended, or defended only by the king or queen
+        const U64 weak = ~them.all | (~them.twice & (ring | them.queens));
+        // on a defended square we need another attacker to support the checking piece
+        const U64 safe = ~board.occ[side] & (~them.all | (weak & us.twice));
+        const U64 rook = MoveGen::get_rook_attacks(king, board.occ[BOTH]);
+        const U64 bishop = MoveGen::get_bishop_attacks(king, board.occ[BOTH]);
+
+        const bool knightCheck = (safe & us.knights & MoveGen::get_knight_attacks(king)) != 0;
+        const bool bishopCheck = (safe & us.bishops & bishop) != 0;
+        const bool rookCheck = (safe & us.rooks & rook) != 0;
+        const bool queenCheck = (safe & us.queens & (bishop | rook)) != 0;
+        const int pressure = bit_count(us.twice & ring);
+        const int exposed = bit_count(us.all & weak & ring);
+
+        mg += sign * (knightCheckMg * knightCheck + bishopCheckMg * bishopCheck +
+                      rookCheckMg * rookCheck + queenCheckMg * queenCheck +
+                      ringPressureMg * pressure + weakSquareMg * exposed);
+        eg += sign * (bishopCheckEg * bishopCheck + queenCheckEg * queenCheck);
+    }
+
+    template<Color side>
+    inline void score_threats(const Board &board, const U64 pawnAttacks[2], const AttacksByPiece &us,
+                              const AttacksByPiece &them, int &mg, int &eg)
+    {
+        constexpr int sign = side == WHITE ? 1 : -1;
+        constexpr int enemy = side == WHITE ? B_P : W_P;
+        const U64 targets = board.occ[opposite(side)] & ~board.pieces[enemy + W_K];
+        const U64 pieces = targets & ~board.pieces[enemy + W_P];
+        const U64 queen = board.pieces[enemy + W_Q];
+        const U64 major = board.pieces[enemy + W_R] | queen;
+
+        // count each target once per bonus, even if several pieces attack it
+        const U64 hanging = us.all & ~them.all & targets;
+        const U64 cheaper = ((us.knights | us.bishops) & major) | (us.rooks & queen);
+        const U64 weak = pieces & ~pawnAttacks[opposite(side)];
+
+        const int overloaded = bit_count(us.twice & weak & ~them.twice);
+        const int loose = bit_count(hanging & pieces);
+        const int loosePawns = bit_count(hanging & ~pieces);
+        const int threats = bit_count(cheaper);
+        const int pawnThreats = bit_count(pawnAttacks[side] & pieces);
+        const int minorThreats = bit_count((us.knights | us.bishops) & weak);
+        const int rookThreats = bit_count(us.rooks & weak);
+
+        mg += sign * overloadedMg * overloaded;
+        eg += sign * overloadedEg * overloaded;
+        mg += sign * (pawnThreatMg * pawnThreats + minorThreatMg * minorThreats + rookThreatMg * rookThreats);
+        eg += sign * (pawnThreatEg * pawnThreats + minorThreatEg * minorThreats + rookThreatEg * rookThreats);
+        mg += sign * (loosePieceMg * loose + loosePawnMg * loosePawns + threatMg * threats);
+        eg += sign * (loosePieceEg * loose + loosePawnEg * loosePawns + threatEg * threats);
+    }
+
+    // =========================================
+    // PIECE SCORING
+    // =========================================
+
+    // reuse piece attacks for mobility, threats and king danger
+    template<Color side, int type>
+    inline void score_pieces(const Board &board, U64 pawnSupport, U64 mobile, U64 zone,
+                             KingAttack &attack, AttacksByPiece &map, int &mg, int &eg, int &phase)
+    {
+        constexpr int offset = side == WHITE ? W_P : B_P;
+        constexpr int sign = side == WHITE ? 1 : -1;
+
+        // the board groups pieces by color, the tables pair both colors by type
+        constexpr int tableIndex = 2 * type + side;
+        U64 pieces = board.pieces[offset + type];
+
+        // only consider pawns attacking the enemy king zone
+        if constexpr (type == W_P)
+            pieces &= MoveGen::pawn_attacks(zone, side == WHITE ? BLACK : WHITE);
+
+        while (pieces)
+        {
+            const int sq = pop_lsb(pieces);
+            if constexpr (type != W_P)
+            {
+                mg += sign * mgTable[tableIndex][sq];
+                eg += sign * egTable[tableIndex][sq];
+                phase += gamePhaseInc[type];
+            }
+
+            if constexpr (type != W_K)
+            {
+                const U64 attacks = attacks_from(type, sq, board.occ[BOTH], side);
+                attack.add(type, bit_count(attacks & zone));
+
+                if constexpr (type != W_P)
+                {
+                    map.add(attacks);
+                    if constexpr (type == W_N) map.knights |= attacks;
+                    if constexpr (type == W_B) map.bishops |= attacks;
+                    if constexpr (type == W_R) map.rooks |= attacks;
+                    if constexpr (type == W_Q) map.queens |= attacks;
+                    const auto &mobility = mobilityScores[type][bit_count(attacks & mobile)];
+                    mg += sign * mobility.mg;
+                    eg += sign * mobility.eg;
+                }
+            }
+
+            if constexpr (type == W_B)
+            {
+                // pawns on the bishop's colour restrict its diagonals
+                constexpr int enemy = side == WHITE ? B_P : W_P;
+                const U64 squares = (square_bb(sq) & DARK_SQUARES) ? DARK_SQUARES : ~DARK_SQUARES;
+                const int friendly = bit_count(squares & board.pieces[offset + W_P]);
+                const int opposing = bit_count(squares & board.pieces[enemy]);
+                mg += sign * (friendly * bishopOwnPawnMg + opposing * bishopEnemyPawnMg);
+                eg += sign * (friendly * bishopOwnPawnEg + opposing * bishopEnemyPawnEg);
+            }
+
+            if constexpr (type == W_N || type == W_B)
+            {
+                const int rank = side == WHITE ? sq >> 3 : 7 - (sq >> 3);
+                const U64 enemyPawns = board.pieces[side == WHITE ? B_P : W_P];
+                // only enemy pawns ahead on adjacent files can challenge the outpost
+                const U64 challengers = passedMask[side][sq] & ~file_mask(sq & 7);
+                if (rank >= 3 && rank <= 5 && (pawnSupport & square_bb(sq)) &&
+                    !(enemyPawns & challengers))
+                {
+                    mg += sign * (type == W_N ? knightOutpostMg : bishopOutpostMg);
+                    eg += sign * (type == W_N ? knightOutpostEg : bishopOutpostEg);
+                }
+            }
+        }
+    }
+
+    template<Color side>
+    inline void evaluate_side(const Board &board, const U64 pawnAttacks[2], AttacksByPiece &map,
+                              int &mg, int &eg, int &phase)
+    {
+        constexpr Color enemy = side == WHITE ? BLACK : WHITE;
+        const U64 zone = kingZones[enemy][MoveGen::find_king_sq(board, enemy)].attacks;
+        const U64 mobile = ~(board.occ[side] | pawnAttacks[enemy]);
+        const U64 support = pawnAttacks[side];
+        KingAttack attack;
+        // the pawn attack mask counts as one source, even for two pawns
+        map.all = support;
+
+        score_pieces<side, W_P>(board, support, mobile, zone, attack, map, mg, eg, phase);
+        score_pieces<side, W_N>(board, support, mobile, zone, attack, map, mg, eg, phase);
+        score_pieces<side, W_B>(board, support, mobile, zone, attack, map, mg, eg, phase);
+        score_pieces<side, W_R>(board, support, mobile, zone, attack, map, mg, eg, phase);
+        score_pieces<side, W_Q>(board, support, mobile, zone, attack, map, mg, eg, phase);
+        score_pieces<side, W_K>(board, support, mobile, zone, attack, map, mg, eg, phase);
+
+        map.add(MoveGen::get_king_attacks(MoveGen::find_king_sq(board, side)));
+        const bool hasQueen = board.pieces[side == WHITE ? W_Q : B_Q] != 0;
+        mg += (side == WHITE ? 1 : -1) * attack.danger(hasQueen);
+    }
+
+    // =========================================
+    // EVALUATION INITIALIZATION
     // =========================================
 
     // evaluate() requires the attack tables from MoveGen::init_movegen()
@@ -607,6 +769,8 @@ namespace Saherator::Eval
             const int file = sq & 7;
             const int rank = sq >> 3;
 
+            kingZones[WHITE][sq] = king_zone(sq, WHITE);
+            kingZones[BLACK][sq] = king_zone(sq, BLACK);
             passedMask[WHITE][sq] = 0;
             passedMask[BLACK][sq] = 0;
 
@@ -620,7 +784,7 @@ namespace Saherator::Eval
             }
         }
 
-        // a1 = 0; mirror the ranks for black
+        // a1 = 0, mirror the ranks for black
         for (int type = 0; type < 6; ++type)
         {
             for (int sq = 0; sq < 64; ++sq)
@@ -634,7 +798,7 @@ namespace Saherator::Eval
     }
 
     // =========================================
-    // MAIN EVAL
+    // POSITION EVALUATION
     // =========================================
 
     int evaluate(const Board &board)
@@ -643,43 +807,30 @@ namespace Saherator::Eval
         int eg = 0;
         int phase = 0;
 
-        const U64 occupied = board.occ[BOTH];
-
-        // material, piece-square tables and game phase
-        for (int piece = W_P; piece <= B_K; ++piece)
-        {
-            U64 pieces = board.pieces[piece];
-            const int type = piece < 6 ? piece : piece - 6;
-            const bool white = piece < 6;
-            const int tableIndex = 2 * type + (white ? 0 : 1);
-
-            while (pieces)
-            {
-                const int sq = pop_lsb(pieces);
-                const int sign = white ? 1 : -1;
-                mg += sign * mgTable[tableIndex][sq];
-                eg += sign * egTable[tableIndex][sq];
-                phase += gamePhaseInc[type];
-            }
-        }
-
-        if (phase > MAX_PHASE) phase = MAX_PHASE;
-
-        const SideInfo info[2] = {
-            build_side_info(board, WHITE, occupied),
-            build_side_info(board, BLACK, occupied)
+        const U64 pawnAttacks[2] = {
+            MoveGen::pawn_attacks(board.pieces[W_P], WHITE),
+            MoveGen::pawn_attacks(board.pieces[B_P], BLACK)
         };
 
-        evaluate_pawns(board, info, occupied, mg, eg);
-        evaluate_piece_activity(board, info, mg, eg);
+        evaluate_pawns(board, pawnAttacks, mg, eg);
+        AttacksByPiece white, black;
+        evaluate_side<WHITE>(board, pawnAttacks, white, mg, eg, phase);
+        evaluate_side<BLACK>(board, pawnAttacks, black, mg, eg, phase);
+        score_king_pressure<WHITE>(board, white, black, mg, eg);
+        score_king_pressure<BLACK>(board, black, white, mg, eg);
+        score_threats<WHITE>(board, pawnAttacks, white, black, mg, eg);
+        score_threats<BLACK>(board, pawnAttacks, black, white, mg, eg);
+        // promotions can leave more material on the board than in startpos
+        phase = std::min(phase, MAX_PHASE);
+
         evaluate_rooks_and_bishops(board, mg, eg);
 
         // reduce the endgame score by 25% for opposite-coloured bishops
         if (is_opposite_bishop_ending(board)) eg = eg * 3 / 4;
 
-        // king safety only affects the middlegame score
-        mg += king_safety_score(board, info, WHITE);
-        mg -= king_safety_score(board, info, BLACK);
+        // pawn shelter only affects the middlegame score
+        mg += shelter_score(board, WHITE);
+        mg -= shelter_score(board, BLACK);
 
         // return the score from the side to move's perspective and add tempo
         const int score = (mg * phase + eg * (MAX_PHASE - phase)) / MAX_PHASE;

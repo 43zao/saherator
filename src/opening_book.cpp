@@ -4,14 +4,19 @@
 #include "embedded_book_data.h"
 #endif
 
-#include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <random>
+#include <utility>
 #include <vector>
 
 namespace Saherator::OpeningBook
 {
+    // =========================================
+    // POLYGLOT KEYS
+    // =========================================
+
     constexpr U64 PolyKeys[781] = {
        U64(0x9D39247E33776D41), U64(0x2AF7398005AAA5C7), U64(0x44DB015024623547), U64(0x9C15F73E62A76AE2),
        U64(0x75834465489C0C89), U64(0x3290AC3A203001BF), U64(0x0FBBAD1F61042279), U64(0xE83A908FF2FB60CA),
@@ -211,10 +216,16 @@ namespace Saherator::OpeningBook
        U64(0xF8D626AAAF278509),
     };
 
+    // =========================================
+    // BOOK STORAGE AND RECORD ACCESS
+    // =========================================
+
     constexpr std::size_t ENTRY_SIZE = 16;
 
-    static std::vector<Entry> entries;
-    static bool bookLoaded = false;
+    // only external books need storage, the embedded book is read in place
+    static std::unique_ptr<unsigned char[]> externalBook;
+    static const unsigned char *book = nullptr;
+    static std::size_t entryCount = 0;
     static bool bookEnabled = true;
 
     static U16 read_u16_be(const unsigned char *data)
@@ -224,14 +235,6 @@ namespace Saherator::OpeningBook
             static_cast<U16>(data[1]));
     }
 
-    static U32 read_u32_be(const unsigned char *data)
-    {
-        return (static_cast<U32>(data[0]) << 24) |
-               (static_cast<U32>(data[1]) << 16) |
-               (static_cast<U32>(data[2]) << 8) |
-               static_cast<U32>(data[3]);
-    }
-
     static U64 read_u64_be(const unsigned char *data)
     {
         U64 value = 0;
@@ -239,31 +242,39 @@ namespace Saherator::OpeningBook
         return value;
     }
 
-    static bool parse_book_data(const unsigned char *bytes, std::size_t size)
+    static bool select_book(const unsigned char *bytes, std::size_t size)
     {
         if (!bytes || size == 0 || size % ENTRY_SIZE != 0) return false;
 
-        std::vector<Entry> loaded;
-        loaded.reserve(size / ENTRY_SIZE);
-
+        U64 previous = 0;
         for (std::size_t offset = 0; offset < size; offset += ENTRY_SIZE)
         {
-            const unsigned char *record = bytes + offset;
-            loaded.push_back({
-                read_u64_be(record),
-                read_u16_be(record + 8),
-                read_u16_be(record + 10),
-                read_u32_be(record + 12)});
+            const U64 key = read_u64_be(bytes + offset);
+            if (key < previous) return false;
+            previous = key;
         }
 
-        if (!std::is_sorted(
-                loaded.begin(), loaded.end(),
-                [](const Entry &a, const Entry &b) { return a.key < b.key; }))
-            return false;
-
-        entries = std::move(loaded);
+        book = bytes;
+        entryCount = size / ENTRY_SIZE;
         return true;
     }
+
+    // equal keys are consecutive, so start at the first matching record
+    static std::size_t lower_bound(U64 key)
+    {
+        std::size_t lo = 0, hi = entryCount;
+        while (lo < hi)
+        {
+            const std::size_t mid = lo + (hi - lo) / 2;
+            if (read_u64_be(book + mid * ENTRY_SIZE) < key) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+
+    // =========================================
+    // EXTERNAL BOOK LOADING
+    // =========================================
 
     static std::vector<std::filesystem::path> book_path_candidates(const std::string &path)
     {
@@ -292,17 +303,24 @@ namespace Saherator::OpeningBook
             if (fileSize <= 0 || fileSize % static_cast<std::streamoff>(ENTRY_SIZE) != 0) return false;
 
             file.seekg(0, std::ios::beg);
-            std::vector<unsigned char> bytes(static_cast<std::size_t>(fileSize));
+            const auto size = static_cast<std::size_t>(fileSize);
+            auto bytes = std::make_unique<unsigned char[]>(size);
             if (!file.read(
-                    reinterpret_cast<char *>(bytes.data()),
+                    reinterpret_cast<char *>(bytes.get()),
                     static_cast<std::streamsize>(fileSize)))
                 return false;
 
-            return parse_book_data(bytes.data(), bytes.size());
+            if (!select_book(bytes.get(), size)) return false;
+            externalBook = std::move(bytes);
+            return true;
         }
 
         return false;
     }
+
+    // =========================================
+    // POLYGLOT PIECES AND MOVE DECODING
+    // =========================================
 
     static int polyglot_piece_index(int enginePiece)
     {
@@ -320,13 +338,13 @@ namespace Saherator::OpeningBook
         engineMove = 0;
         if (rawMove == 0) return false;
 
-        int to = ((rawMove >> 3) & 7) * 8 + (rawMove & 7);
-        const int from = ((rawMove >> 9) & 7) * 8 + ((rawMove >> 6) & 7);
+        int to = rawMove & SQ_MASK;
+        const int from = (rawMove >> 6) & SQ_MASK;
         const int promotion = (rawMove >> 12) & 7;
 
         if (from == to || promotion > 4) return false;
 
-        // Polyglot encodes castling as king to rook; convert to the king's destination
+        // Polyglot encodes castling as a king move to the rook's square
         if (board.piece_at[from] == W_K && from == 4)
         {
             if (to == 7) to = 6;
@@ -364,25 +382,39 @@ namespace Saherator::OpeningBook
         U16 weight;
     };
 
+    // =========================================
+    // BOOK SELECTION
+    // =========================================
+
     bool initialize(const std::string &path)
     {
-        entries.clear();
-        bookLoaded = false;
+        book = nullptr;
+        entryCount = 0;
+        externalBook.reset();
         if (path.empty()) return false;
 
 #ifdef SAHERATOR_EMBED_OPENING_BOOK
         if (path == "<embedded>")
-            bookLoaded = parse_book_data(EmbeddedBookData::bytes, EmbeddedBookData::size);
-        else
+            return select_book(EmbeddedBookData::bytes, EmbeddedBookData::size);
 #endif
-        bookLoaded = load_book(path);
-        return bookLoaded;
+        try
+        {
+            return load_book(path);
+        }
+        catch (const std::bad_alloc &)
+        {
+            return false;
+        }
     }
 
     void set_enabled(bool enabled)
     {
         bookEnabled = enabled;
     }
+
+    // =========================================
+    // POSITION HASHING
+    // =========================================
 
     U64 polyglot_hash(const Board &board)
     {
@@ -408,38 +440,19 @@ namespace Saherator::OpeningBook
         if (board.castling & CASTLE_BQ) key ^= PolyKeys[771];
 
         // Polyglot counts an en passant file even if the adjacent pawn is pinned
-        if (board.ep >= 0 && board.ep < 64)
-        {
-            const int epFile = board.ep % 8;
-            const int epRank = board.ep / 8;
-            const int sourceRank = epRank + (board.stm == WHITE ? -1 : 1);
-            const int pawn = board.stm == WHITE ? W_P : B_P;
-            bool capturable = false;
-
-            if (sourceRank >= 0 && sourceRank < 8)
-            {
-                for (int df : {-1, 1})
-                {
-                    const int sourceFile = epFile + df;
-                    if (sourceFile < 0 || sourceFile > 7) continue;
-
-                    const int sourceSquare = sourceRank * 8 + sourceFile;
-                    if (board.piece_at[sourceSquare] == pawn)
-                    {
-                        capturable = true;
-                        break;
-                    }
-                }
-            }
-
-            if (capturable) key ^= PolyKeys[772 + epFile];
-        }
+        if (board.ep >= 0 && (MoveGen::get_pawn_attackers(board.stm, board.ep) &
+                              board.pieces[board.stm == WHITE ? W_P : B_P]))
+            key ^= PolyKeys[772 + (board.ep & 7)];
 
         // Polyglot XORs the side key for white, Board::zobrist for black
         if (board.stm == WHITE) key ^= PolyKeys[780];
 
         return key;
     }
+
+    // =========================================
+    // MOVE CONVERSION
+    // =========================================
 
     bool decode_polyglot_move(const Board &board, U16 rawMove, Move &engineMove)
     {
@@ -486,48 +499,47 @@ namespace Saherator::OpeningBook
             }
         }
 
-        return static_cast<U16>(
-            (to % 8) |
-            ((to / 8) << 3) |
-            ((from % 8) << 6) |
-            ((from / 8) << 9) |
-            (promotion << 12));
+        return static_cast<U16>(to | (from << 6) | (promotion << 12));
     }
+
+    // =========================================
+    // WEIGHTED MOVE SELECTION
+    // =========================================
 
     bool probe(const Board &board, Move &engineMove,
                const std::function<bool(Move)> &draws)
     {
         engineMove = 0;
-        if (!bookEnabled || !bookLoaded) return false;
+        if (!bookEnabled || !book) return false;
 
         const U64 key = polyglot_hash(board);
-        const auto first = std::lower_bound(
-            entries.begin(), entries.end(), key,
-            [](const Entry &entry, U64 wantedKey) { return entry.key < wantedKey; });
-
-        if (first == entries.end() || first->key != key) return false;
+        const std::size_t first = lower_bound(key);
+        if (first == entryCount || read_u64_be(book + first * ENTRY_SIZE) != key) return false;
 
         MoveGen::MoveList legalMoves;
         Attacks::generate_legal_fast(board, legalMoves);
 
         std::vector<WeightedMove> candidates;
         U64 totalWeight = 0;
-        for (auto it = first; it != entries.end() && it->key == key; ++it)
+        for (std::size_t i = first; i < entryCount; ++i)
         {
-            if (it->weight == 0) continue;
+            const unsigned char *record = book + i * ENTRY_SIZE;
+            if (read_u64_be(record) != key) break;
+            const U16 weight = read_u16_be(record + 10);
+            if (!weight) continue;
 
-            Move decodedMove = 0;
-            if (!decode_with_legal_moves(board, it->move, legalMoves, decodedMove)) continue;
+            Move move;
+            if (!decode_with_legal_moves(board, read_u16_be(record + 8), legalMoves, move)) continue;
+            if (draws && draws(move)) continue;
 
-            if (draws && draws(decodedMove)) continue;
-
-            candidates.push_back({decodedMove, it->weight});
-            totalWeight += it->weight;
+            candidates.push_back({move, weight});
+            totalWeight += weight;
         }
 
         if (candidates.empty() || totalWeight == 0) return false;
 
         static std::mt19937_64 rng(std::random_device{}());
+        // pick a number in [1, totalWeight] and subtract each move's weight until it falls in range
         std::uniform_int_distribution<U64> distribution(1, totalWeight);
         U64 choice = distribution(rng);
 

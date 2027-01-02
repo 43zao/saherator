@@ -2,11 +2,14 @@
 #include <string>
 #include "utils.h"
 
-// Represents the chessboard and its state over time.
-// Contains relevant methods for board updating and manipulation.
+// Stores the position and undo history for regular and null moves.
 
 namespace Saherator
 {
+    // =========================================
+    // BOARD AND UNDO STATE
+    // =========================================
+
     constexpr int FIFTY_MOVE_PLIES = 100;
 
     struct Undo
@@ -26,6 +29,8 @@ namespace Saherator
         U64 pieces[12];     // bitboards for each type of piece
         U64 occ[3];         // white, black, both
         U64 zobrist;
+        static constexpr U64 UNKNOWN_CHECKERS = ~0ULL;
+        U64 checkers = UNKNOWN_CHECKERS;    // 0 => king is safe
         Color stm;          // side to move
         U16 fullmove;
         U8 piece_at[64];    // mailbox: index 0..11 or Piece::EMPTY
@@ -52,6 +57,17 @@ namespace Saherator
         bool load_fen(const char *fen);
         void update_occupancies();
     };
+
+    // =========================================
+    // POSITION KEYS AND SIDE TO MOVE
+    // =========================================
+
+    // shared by the pawn cache and pawn correction history
+    inline U64 pawn_key(const Board &board)
+    {
+        return board.pieces[W_P] * 0x9e3779b97f4a7c15ULL ^
+               board.pieces[B_P] * 0xbf58476d1ce4e5b9ULL;
+    }
 
     // Zobrist keys
 

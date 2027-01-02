@@ -1,13 +1,21 @@
 #pragma once
 #include "board.h"
+#if defined(__BMI2__) && defined(__x86_64__)
+#include <immintrin.h>
+#define SAHERATOR_USE_PEXT
+#endif
 
-// Contains necessary data structures and does move generation for each piece.
-// Enables fast lookup using bitboards and magic bitboards for sliders.
+// Builds attack tables and provides the reference move generator.
+// Enables fast lookup using bitboards and PEXT or magic bitboards for sliders.
 
 // Tests compare the reference generator with Attacks::generate_legal_fast().
 
 namespace Saherator::MoveGen
 {
+    // =========================================
+    // MOVE LIST
+    // =========================================
+
     struct MoveList
     {
         static constexpr U8 MAX_MOVES = 255;
@@ -25,7 +33,9 @@ namespace Saherator::MoveGen
         }
     };
 
-    // attack tables
+    // =========================================
+    // ATTACK TABLES
+    // =========================================
 
     extern U64 pawnMoves[2][64];
     extern U64 pawnAttacks[2][64];
@@ -34,14 +44,17 @@ namespace Saherator::MoveGen
     extern U64 kingAttacks[64];
 
     extern U64 bishopMasks[64], rookMasks[64];
+    extern U64 *bishopAttacks[64], *rookAttacks[64];
+#ifndef SAHERATOR_USE_PEXT
     extern U64 bishopMagics[64], rookMagics[64];
-    extern U64 bishopAttacks[64][512];
-    extern U64 rookAttacks[64][4096];
     extern int bishopShifts[64], rookShifts[64];
+#endif
 
     void init_movegen();
 
-    // attack generation helpers
+    // =========================================
+    // ATTACK LOOKUPS
+    // =========================================
 
     inline U64 get_pawn_moves(Color side, int sq)
     {
@@ -58,6 +71,15 @@ namespace Saherator::MoveGen
         return pawnAttackers[side][sq];
     }
 
+    // mask out the a and h files to prevent wraparound
+    inline U64 pawn_attacks(U64 pawns, Color color)
+    {
+        const U64 left = pawns & ~FILE_A;
+        const U64 right = pawns & ~FILE_H;
+        return color == WHITE ? (left << 7) | (right << 9)
+                              : (left >> 9) | (right >> 7);
+    }
+
     inline U64 get_knight_attacks(int sq)
     {
         return knightAttacks[sq];
@@ -68,20 +90,34 @@ namespace Saherator::MoveGen
         return kingAttacks[sq];
     }
 
+    // PEXT packs the blocker bits in the same order as set_occupancy()
+    // otherwise use the magic number for the given square
+    inline U64 rook_index(int sq, U64 occ)
+    {
+#ifdef SAHERATOR_USE_PEXT
+        return _pext_u64(occ, rookMasks[sq]);
+#else
+        return ((occ & rookMasks[sq]) * rookMagics[sq]) >> rookShifts[sq];
+#endif
+    }
+
     inline U64 get_rook_attacks(int sq, U64 occ)
     {
-        occ &= rookMasks[sq];
-        occ *= rookMagics[sq];
-        occ >>= rookShifts[sq];
-        return rookAttacks[sq][occ];
+        return rookAttacks[sq][rook_index(sq, occ)];
+    }
+
+    inline U64 bishop_index(int sq, U64 occ)
+    {
+#ifdef SAHERATOR_USE_PEXT
+        return _pext_u64(occ, bishopMasks[sq]);
+#else
+        return ((occ & bishopMasks[sq]) * bishopMagics[sq]) >> bishopShifts[sq];
+#endif
     }
 
     inline U64 get_bishop_attacks(int sq, U64 occ)
     {
-        occ &= bishopMasks[sq];
-        occ *= bishopMagics[sq];
-        occ >>= bishopShifts[sq];
-        return bishopAttacks[sq][occ];
+        return bishopAttacks[sq][bishop_index(sq, occ)];
     }
 
     bool square_attacked(const Board &board, int sq, Color bySide);
@@ -91,7 +127,9 @@ namespace Saherator::MoveGen
         return bit_scan_forward(board.pieces[side == WHITE ? W_K : B_K]);
     }
 
-    // move generation
+    // =========================================
+    // REFERENCE MOVE GENERATION
+    // =========================================
 
     // generates the pseudo-legal moves for the current position
     void generate_pseudo_legal(const Board &board, MoveList &list);

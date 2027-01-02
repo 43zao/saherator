@@ -1,6 +1,7 @@
 #include "board.h"
 #include "attacks.h"
 #include <algorithm>
+#include <array>
 #include <iostream>
 #include <iterator>
 #include <limits>
@@ -9,7 +10,9 @@
 
 namespace Saherator
 {
-    // Zobrist keys
+    // =========================================
+    // ZOBRIST HASHING
+    // =========================================
 
     U64 zobPiece[12][64];
     U64 zobEp[64];
@@ -37,7 +40,8 @@ namespace Saherator
         zobSide = rand64();
     }
 
-    // keep the FEN/Polyglot target intact; only legal captures affect repetition
+    // a pinned pawn may have an en passant target but no legal capture
+    // only hash the target if it changes the legal moves
     static U64 ep_hash(const Board &board)
     {
         if (board.ep < 0) return 0;
@@ -80,7 +84,9 @@ namespace Saherator
         return hash;
     }
 
-    // helpers
+    // =========================================
+    // FEN CHARACTER CONVERSION
+    // =========================================
 
     static inline int file_char_to_idx(char f)
     {
@@ -128,12 +134,9 @@ namespace Saherator
         }
     }
 
-    // board methods
-
-    Board::Board()
-    {
-        reset();
-    }
+    // =========================================
+    // BOARD INITIALIZATION
+    // =========================================
 
     void Board::reset()
     {
@@ -142,12 +145,18 @@ namespace Saherator
         std::fill(std::begin(piece_at), std::end(piece_at), EMPTY);
 
         zobrist = 0ULL;
+        checkers = UNKNOWN_CHECKERS;
         fullmove = 1;
         stm = WHITE;
         castling = 0;
         ep = -1;
         halfmove = 0;
         ply = 0;
+    }
+
+    Board::Board()
+    {
+        reset();
     }
 
     void Board::update_occupancies()
@@ -161,15 +170,9 @@ namespace Saherator
         occ[BOTH] = occ[WHITE] | occ[BLACK];
     }
 
-    bool Board::init_from_fen(const char *fen)
-    {
-        if (!fen) return false;
-
-        Board next;
-        if (!next.load_fen(fen)) return false;
-        *this = next;
-        return true;
-    }
+    // =========================================
+    // FEN INPUT AND OUTPUT
+    // =========================================
 
     bool Board::load_fen(const char *fen)
     {
@@ -277,6 +280,16 @@ namespace Saherator
         return true;
     }
 
+    bool Board::init_from_fen(const char *fen)
+    {
+        if (!fen) return false;
+
+        Board next;
+        if (!next.load_fen(fen)) return false;
+        *this = next;
+        return true;
+    }
+
     std::string Board::to_fen() const
     {
         std::string out;
@@ -378,6 +391,38 @@ namespace Saherator
         std::cout << "  a b c d e f g h\n";
     }
 
+    // =========================================
+    // MAKING AND UNMAKING MOVES
+    // =========================================
+
+    // moving from or capturing on a rook's starting square removes its castling right
+    static constexpr auto castlingMask = []
+    {
+        std::array<U8, 64> mask{};
+        for (U8 &rights : mask) rights = CASTLE_WK | CASTLE_WQ | CASTLE_BK | CASTLE_BQ;
+        mask[0] &= ~CASTLE_WQ;
+        mask[7] &= ~CASTLE_WK;
+        mask[56] &= ~CASTLE_BQ;
+        mask[63] &= ~CASTLE_BK;
+        mask[4] &= ~(CASTLE_WK | CASTLE_WQ);
+        mask[60] &= ~(CASTLE_BK | CASTLE_BQ);
+        return mask;
+    }();
+
+    static inline void castle_rook(Board &board, Color side, int from, int to, bool undo)
+    {
+        const int rook = side == WHITE ? W_R : B_R;
+        const int corner = to > from ? from + 3 : from - 4;
+        const int middle = (from + to) / 2;
+        const U64 squares = (1ULL << corner) | (1ULL << middle);
+
+        board.pieces[rook] ^= squares;
+        board.occ[side] ^= squares;
+        board.piece_at[corner] = undo ? rook : EMPTY;
+        board.piece_at[middle] = undo ? EMPTY : rook;
+        if (!undo) board.zobrist ^= zobPiece[rook][corner] ^ zobPiece[rook][middle];
+    }
+
     void Board::make_move(Move mv)
     {
         const int from = move_from(mv);
@@ -385,11 +430,11 @@ namespace Saherator
         const int piece = move_piece(mv);
         const int captured = move_captured(mv);
         const U32 flags = move_flags(mv);
-
         const Color us = stm;
+        const Color them = opposite(us);
 
-        // save undo
-        Undo u{};
+        // a promotion encodes the new piece, but undo needs the pawn
+        Undo &u = undoStack[ply++];
         u.move = mv;
         u.movedPiece = (flags & MF_PROMO) ? (us == WHITE ? W_P : B_P) : piece;
         u.captured = captured;
@@ -398,265 +443,110 @@ namespace Saherator
         u.halfmove = halfmove;
         u.fullmove = fullmove;
         u.zobrist = zobrist;
-        undoStack[ply++] = u;
 
-        // halfmove clock
-        if (piece == W_P || piece == B_P || captured != EMPTY || (flags & MF_PROMO)) halfmove = 0;
+        if (u.movedPiece == W_P || u.movedPiece == B_P || captured != EMPTY) halfmove = 0;
         else if (halfmove < std::numeric_limits<U8>::max()) ++halfmove;
-
-        // fullmove increment
         if (us == BLACK && fullmove < std::numeric_limits<U16>::max()) ++fullmove;
 
-        zobrist ^= ep_hash(*this);
+        // check en passant legality before changing the position
+        if (ep >= 0) zobrist ^= ep_hash(*this);
+        checkers = UNKNOWN_CHECKERS;
 
-        // remove captured piece
-        if (captured != EMPTY && !(flags & MF_EP) && to >= 0 && to < 64)
+        if (captured != EMPTY)
         {
-            clear_bit(pieces[captured], to);
-            piece_at[to] = EMPTY;
-            zobrist ^= zobPiece[captured][to];
+            // en passant removes the pawn one rank behind the target
+            const int capSq = (flags & MF_EP) ? to ^ 8 : to;
+            clear_bit(pieces[captured], capSq);
+            clear_bit(occ[them], capSq);
+            piece_at[capSq] = EMPTY;
+            zobrist ^= zobPiece[captured][capSq];
         }
 
-        // move piece
+        const U64 squares = (1ULL << from) | (1ULL << to);
+        occ[us] ^= squares;
         if (flags & MF_PROMO)
         {
-            int pawn = (us == WHITE ? W_P : B_P);
-            int promoPiece = move_piece(mv);
-
-            // remove pawn from source square
-            clear_bit(pieces[pawn], from);
-            piece_at[from] = EMPTY;
-            zobrist ^= zobPiece[pawn][from];
-
-            // place promoted piece on target square
-            set_bit(pieces[promoPiece], to);
-            piece_at[to] = promoPiece;
-            zobrist ^= zobPiece[promoPiece][to];
-        }
-        else
-        {
-            // normal move
-            clear_bit(pieces[piece], from);
+            clear_bit(pieces[u.movedPiece], from);
             set_bit(pieces[piece], to);
-
-            piece_at[from] = EMPTY;
-            piece_at[to] = piece;
-
-            zobrist ^= zobPiece[piece][from];
-            zobrist ^= zobPiece[piece][to];
         }
+        else pieces[piece] ^= squares;
 
-        // en passant
-        if (flags & MF_EP)
-        {
-            int epSq = (us == WHITE) ? to - 8 : to + 8;
-            if (epSq >= 0 && epSq < 64)
-            {
-                int epCaptured = (us == WHITE) ? B_P : W_P;
-                clear_bit(pieces[epCaptured], epSq);
-                piece_at[epSq] = EMPTY;
-                zobrist ^= zobPiece[epCaptured][epSq];
-            }
-        }
+        piece_at[from] = EMPTY;
+        piece_at[to] = piece;
+        zobrist ^= zobPiece[u.movedPiece][from] ^ zobPiece[piece][to];
 
-        // castling
-        if (flags & MF_CASTLE)
-        {
-            if (to == 6)
-            {   // white kingside
-                clear_bit(pieces[W_R], 7);
-                set_bit(pieces[W_R], 5);
-                piece_at[7] = EMPTY;
-                piece_at[5] = W_R;
-                zobrist ^= zobPiece[W_R][7] ^ zobPiece[W_R][5];
-            }
-            else if (to == 2)
-            {   // white queenside
-                clear_bit(pieces[W_R], 0);
-                set_bit(pieces[W_R], 3);
-                piece_at[0] = EMPTY;
-                piece_at[3] = W_R;
-                zobrist ^= zobPiece[W_R][0] ^ zobPiece[W_R][3];
-            }
-            else if (to == 62)
-            {   // black kingside
-                clear_bit(pieces[B_R], 63);
-                set_bit(pieces[B_R], 61);
-                piece_at[63] = EMPTY;
-                piece_at[61] = B_R;
-                zobrist ^= zobPiece[B_R][63] ^ zobPiece[B_R][61];
-            }
-            else if (to == 58)
-            {   // black queenside
-                clear_bit(pieces[B_R], 56);
-                set_bit(pieces[B_R], 59);
-                piece_at[56] = EMPTY;
-                piece_at[59] = B_R;
-                zobrist ^= zobPiece[B_R][56] ^ zobPiece[B_R][59];
-            }
-        }
+        if (flags & MF_CASTLE) castle_rook(*this, us, from, to, false);
+        occ[BOTH] = occ[WHITE] | occ[BLACK];
 
-        // update castling
-        zobrist ^= zobCastling[castling];
-        switch (from)
-        {
-        case 4:
-            castling &= ~(CASTLE_WK | CASTLE_WQ);
-            break;
-        case 60:
-            castling &= ~(CASTLE_BK | CASTLE_BQ);
-            break;
-        case 0:
-            castling &= ~CASTLE_WQ;
-            break;
-        case 7:
-            castling &= ~CASTLE_WK;
-            break;
-        case 56:
-            castling &= ~CASTLE_BQ;
-            break;
-        case 63:
-            castling &= ~CASTLE_BK;
-            break;
-        }
-        switch (to)
-        {
-        case 0:
-            castling &= ~CASTLE_WQ;
-            break;
-        case 7:
-            castling &= ~CASTLE_WK;
-            break;
-        case 56:
-            castling &= ~CASTLE_BQ;
-            break;
-        case 63:
-            castling &= ~CASTLE_BK;
-            break;
-        }
-        zobrist ^= zobCastling[castling];
+        castling &= castlingMask[from] & castlingMask[to];
+        zobrist ^= zobCastling[u.castling] ^ zobCastling[castling];
 
-        // keep the target for adjacent pawns; ep_hash checks king safety
+        // keep the target for adjacent pawns, ep_hash checks king safety
         ep = -1;
         if (flags & MF_PAWN2)
         {
-            const int file = to & 7;
-            U64 adjacent = 0ULL;
-            if (file > 0) adjacent |= 1ULL << (to - 1);
-            if (file < 7) adjacent |= 1ULL << (to + 1);
-
-            if (adjacent & pieces[us == WHITE ? B_P : W_P])
-                ep = (us == WHITE) ? from + 8 : from - 8;
+            const int target = (from + to) / 2;
+            if (MoveGen::get_pawn_attackers(them, target) & pieces[them == WHITE ? W_P : B_P])
+                ep = target;
         }
 
-        // change side
-        stm = opposite(stm);
+        stm = them;
         zobrist ^= zobSide;
-
-        update_occupancies();
-        zobrist ^= ep_hash(*this);
+        // the new target can only be captured by the other side
+        if (ep >= 0) zobrist ^= ep_hash(*this);
     }
 
     void Board::unmake_move()
     {
         if (ply == 0) return;
 
-        Undo &u = undoStack[--ply];
+        const Undo &u = undoStack[--ply];
         const Move mv = u.move;
-
-        // stm still points to the opponent
         const Color opponent = stm;
-
-        // restore meta
+        stm = opposite(stm);
         castling = u.castling;
         ep = u.ep;
         halfmove = u.halfmove;
         fullmove = u.fullmove;
         zobrist = u.zobrist;
-        stm = opposite(stm);    // restore the side that made the move
+        checkers = UNKNOWN_CHECKERS;
 
         const int from = move_from(mv);
         const int to = move_to(mv);
-        const int piece = move_piece(mv);
-        const int captured = move_captured(mv);
         const U32 flags = move_flags(mv);
+        const U64 squares = (1ULL << from) | (1ULL << to);
 
-        // undo promotion
+        occ[stm] ^= squares;
         if (flags & MF_PROMO)
         {
-            int promoPiece = piece;    // promoted piece
-            int pawn = u.movedPiece;   // original pawn
-
-            clear_bit(pieces[promoPiece], to);
-            piece_at[to] = EMPTY;
-
-            set_bit(pieces[pawn], from);
-            piece_at[from] = pawn;
-        }
-        else
-        {
-            // normal move back
-            clear_bit(pieces[u.movedPiece], to);
+            clear_bit(pieces[move_piece(mv)], to);
             set_bit(pieces[u.movedPiece], from);
-
-            piece_at[from] = u.movedPiece;
-            piece_at[to] = EMPTY;
         }
+        else pieces[u.movedPiece] ^= squares;
 
-        // restore captured piece
-        if (captured != EMPTY)
+        piece_at[from] = u.movedPiece;
+        piece_at[to] = EMPTY;
+        if (u.captured != EMPTY)
         {
-            // for en passant the captured pawn sits behind the target square
-            int capSq = (flags & MF_EP)
-                             ? ((opponent == WHITE) ? to + 8 : to - 8)
-                             : to;
-
-            set_bit(pieces[captured], capSq);
-            piece_at[capSq] = captured;
+            const int capSq = (flags & MF_EP) ? to ^ 8 : to;
+            set_bit(pieces[u.captured], capSq);
+            set_bit(occ[opponent], capSq);
+            piece_at[capSq] = u.captured;
         }
 
-        // undo rook movement in castling
-        if (flags & MF_CASTLE)
-        {
-            switch (to)
-            {
-            case 6:
-                clear_bit(pieces[W_R], 5);
-                set_bit(pieces[W_R], 7);
-                piece_at[5] = EMPTY;
-                piece_at[7] = W_R;
-                break;
-
-            case 2:
-                clear_bit(pieces[W_R], 3);
-                set_bit(pieces[W_R], 0);
-                piece_at[3] = EMPTY;
-                piece_at[0] = W_R;
-                break;
-
-            case 62:
-                clear_bit(pieces[B_R], 61);
-                set_bit(pieces[B_R], 63);
-                piece_at[61] = EMPTY;
-                piece_at[63] = B_R;
-                break;
-
-            case 58:
-                clear_bit(pieces[B_R], 59);
-                set_bit(pieces[B_R], 56);
-                piece_at[59] = EMPTY;
-                piece_at[56] = B_R;
-                break;
-            }
-        }
-
-        update_occupancies();
+        if (flags & MF_CASTLE) castle_rook(*this, stm, from, to, true);
+        occ[BOTH] = occ[WHITE] | occ[BLACK];
     }
+
+    // =========================================
+    // NULL MOVES
+    // =========================================
 
     void Board::make_null_move()
     {
         Undo &u = undoStack[ply++];
 
+        // a null move breaks both repetition and continuation history
         u.move = 0;
         u.movedPiece = EMPTY;
         u.captured = EMPTY;
@@ -666,8 +556,8 @@ namespace Saherator
         u.fullmove = fullmove;
         u.zobrist = zobrist;
 
-        // remove EP hash
-        zobrist ^= ep_hash(*this);
+        checkers = UNKNOWN_CHECKERS;
+        if (ep >= 0) zobrist ^= ep_hash(*this);
 
         ep = -1;
 
@@ -681,6 +571,7 @@ namespace Saherator
 
     void Board::unmake_null_move()
     {
+        checkers = UNKNOWN_CHECKERS;
         Undo &u = undoStack[--ply];
 
         zobrist = u.zobrist;

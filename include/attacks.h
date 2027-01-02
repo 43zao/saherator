@@ -1,20 +1,34 @@
 #pragma once
 #include "movegen.h"
 
-// An extension to the standard naive movegen.
-// Tracks checks, pins and attacked squares to efficiently generate legal moves.
+// Generates legal moves using check masks, pin rays and attacked squares.
 
 namespace Saherator::Attacks
 {
+    // =========================================
+    // ATTACKS AND CHECKS
+    // =========================================
+
     // returns a bitboard of pieces of the given color attacking a square
     U64 attackers_to(const Board &board, int sq, U64 occ, Color side);
 
-    // uses attackers to check if side to move is in check at the moment
+    // cache the checkers on the search worker's board
+    bool is_in_check(Board &board);
     bool is_in_check(const Board &board);
 
-    // the pawn on from must attack board.ep;
-    // checks the capture and resulting king safety
+    // test a legal move without changing the board
+    bool gives_check(const Board &board, Move move);
+
+    // reuse the same king rays for a list of legal moves
+    int count_checks(const Board &board, const MoveGen::MoveList &moves);
+
+    // assumes the pawn on from attacks board.ep
+    // check that the captured pawn exists and our king stays safe
     bool ep_legal(const Board &board, int from, int kingSq);
+
+    // =========================================
+    // MOVE GENERATION STATE
+    // =========================================
 
     struct GenState
     {
@@ -37,6 +51,10 @@ namespace Saherator::Attacks
     extern U64 lineBB[64][64];
 
     void init_between_tables();
+
+    // =========================================
+    // LEGAL MOVE GENERATION
+    // =========================================
 
     // generates all legal moves in the current position
     void generate_legal_fast(const Board &board, MoveGen::MoveList &list);

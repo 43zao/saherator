@@ -1,11 +1,14 @@
 #include "movegen.h"
+#include <cassert>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
 
 namespace Saherator::MoveGen
 {
-    // attack tables
+    // =========================================
+    // ATTACK TABLES
+    // =========================================
 
     U64 pawnMoves[2][64];
     U64 pawnAttacks[2][64];
@@ -18,6 +21,7 @@ namespace Saherator::MoveGen
     U64 bishopMasks[64];
     U64 rookMasks[64];
 
+#ifndef SAHERATOR_USE_PEXT
     // shifts
 
     int bishopShifts[64];
@@ -63,49 +67,23 @@ namespace Saherator::MoveGen
         0x20030a0244872ULL, 0x12001008414402ULL, 0x2006104900a0804ULL, 0x1004081002402ULL
     };
 
-    U64 bishopAttacks[64][512];     // up to 512 bishop occupancies per square
-    U64 rookAttacks[64][4096];      // up to 4096 rook occupancies per square
+#endif
 
-    // helpers
+    // one entry per blocker subset on each square
+    static U64 bishopTable[5248];
+    static U64 rookTable[102400];
+    U64 *bishopAttacks[64];
+    U64 *rookAttacks[64];
 
-    static inline U64 flip_vertical(U64 bb)
-    {
-        bb = ((bb >> 8) & 0x00FF00FF00FF00FFULL) | ((bb & 0x00FF00FF00FF00FFULL) << 8);
-        bb = ((bb >> 16) & 0x0000FFFF0000FFFFULL) | ((bb & 0x0000FFFF0000FFFFULL) << 16);
-        bb = (bb >> 32) | (bb << 32);
-        return bb;
-    }
+    // =========================================
+    // SQUARES AND BLOCKER SUBSETS
+    // =========================================
 
     static inline U64 bit_at(int sq) { return (sq >= 0 && sq < 64) ? (1ULL << sq) : 0ULL; }
-
-    // single-step directional functions expressed as index arithmetic
 
     static inline bool on_board(int sq) { return sq >= 0 && sq < 64; }
     static inline int rank_of(int sq) { return sq >> 3; }
     static inline int file_of(int sq) { return sq & 7; }
-
-    static inline int north_sq(int sq) { return on_board(sq) ? sq + 8 : -1; }
-
-    static inline int north_east_sq(int sq)
-    {
-        int r = rank_of(sq) + 1, f = file_of(sq) + 1;
-        return (r <= 7 && f <= 7) ? (sq + 9) : -1;
-    }
-    static inline int north_west_sq(int sq)
-    {
-        int r = rank_of(sq) + 1, f = file_of(sq) - 1;
-        return (r <= 7 && f >= 0) ? (sq + 7) : -1;
-    }
-    static inline int south_east_sq(int sq)
-    {
-        int r = rank_of(sq) - 1, f = file_of(sq) + 1;
-        return (r >= 0 && f <= 7) ? (sq - 7) : -1;
-    }
-    static inline int south_west_sq(int sq)
-    {
-        int r = rank_of(sq) - 1, f = file_of(sq) - 1;
-        return (r >= 0 && f >= 0) ? (sq - 9) : -1;
-    }
 
     // generate the i-th occupancy for a given mask
     static U64 set_occupancy(int index, int bitsInMask, U64 mask)
@@ -120,50 +98,26 @@ namespace Saherator::MoveGen
         return occupancy;
     }
 
+    // =========================================
+    // ATTACK TABLE INITIALIZATION
+    // =========================================
+
     void init_movegen()
     {
-        // clear
-        std::memset(pawnMoves, 0, sizeof(pawnMoves));
-        std::memset(pawnAttacks, 0, sizeof(pawnAttacks));
-        std::memset(pawnAttackers, 0, sizeof(pawnAttackers));
         std::memset(knightAttacks, 0, sizeof(knightAttacks));
         std::memset(kingAttacks, 0, sizeof(kingAttacks));
         std::memset(bishopMasks, 0, sizeof(bishopMasks));
         std::memset(rookMasks, 0, sizeof(rookMasks));
-        std::memset(bishopAttacks, 0, sizeof(bishopAttacks));
-        std::memset(rookAttacks, 0, sizeof(rookAttacks));
 
         for (int sq = 0; sq < 64; ++sq)
         {
-            // pawnAttacks & pawnMoves (static forward masks)
-            U64 whiteAtk = 0ULL, whiteAtkrs = 0ULL, whiteMove = 0ULL;
+            // reverse the attack direction to get the pawns attacking this square
+            const U64 bit = bit_at(sq);
+            pawnAttacks[WHITE][sq] = pawnAttackers[BLACK][sq] = pawn_attacks(bit, WHITE);
+            pawnAttacks[BLACK][sq] = pawnAttackers[WHITE][sq] = pawn_attacks(bit, BLACK);
 
-            int ne = north_east_sq(sq);
-            int nw = north_west_sq(sq);
-            if (ne != -1) whiteAtk |= bit_at(ne);
-            if (nw != -1) whiteAtk |= bit_at(nw);
-            pawnAttacks[WHITE][sq] = whiteAtk;
-
-            int se = south_east_sq(sq);
-            int sw = south_west_sq(sq);
-            if (se != -1) whiteAtkrs |= bit_at(se);
-            if (sw != -1) whiteAtkrs |= bit_at(sw);
-            pawnAttackers[WHITE][sq] = whiteAtkrs;
-
-            int one = north_sq(sq);
-            if (one != -1) whiteMove |= bit_at(one);
-            if (rank_of(sq) == 1)
-            {
-                int two = one != -1 ? north_sq(one) : -1;
-                if (two != -1) whiteMove |= bit_at(two);
-            }
-            pawnMoves[WHITE][sq] = whiteMove;
-
-            // black = vertical mirror of white
-            int mirror = sq ^ 56;   // flips rank (e.g. a2 -> a7)
-            pawnMoves[BLACK][mirror] = flip_vertical(whiteMove);
-            pawnAttacks[BLACK][sq] = whiteAtkrs;    // attackers <-> attacks
-            pawnAttackers[BLACK][sq] = whiteAtk;
+            pawnMoves[WHITE][sq] = (bit << 8) | ((bit & RANK_2) << 16);
+            pawnMoves[BLACK][sq] = (bit >> 8) | ((bit & RANK_7) >> 16);
 
             // knight attacks
             {
@@ -174,11 +128,10 @@ namespace Saherator::MoveGen
                     int to = sq + deltas[d];
                     if (!on_board(to)) continue;
 
-                    // exclude wrap-around by checking file/rank diffs
-
-                    int fr = rank_of(sq), ff = file_of(sq);
-                    int tr = rank_of(to), tf = file_of(to);
-                    if (std::abs(fr - tr) + std::abs(ff - tf) == 3) attacks |= bit_at(to);
+                    // an on-board index can still wrap around the edge of a rank
+                    const int ranks = std::abs(rank_of(sq) - rank_of(to));
+                    const int files = std::abs(file_of(sq) - file_of(to));
+                    if (ranks + files == 3) attacks |= bit_at(to);
                 }
                 knightAttacks[sq] = attacks;
             }
@@ -200,7 +153,8 @@ namespace Saherator::MoveGen
             }
         }
 
-        // sliding masks
+        // the last square on each ray is attacked whether it's occupied or not
+        // leave it out of the blocker mask
         for (int sq = 0; sq < 64; ++sq)
         {
             int rank = rank_of(sq);
@@ -227,15 +181,21 @@ namespace Saherator::MoveGen
                 set_bit(rMask, rank * 8 + f);
             rookMasks[sq] = rMask;
 
+#ifndef SAHERATOR_USE_PEXT
             bishopShifts[sq] = 64 - bit_count(bMask);
             rookShifts[sq] = 64 - bit_count(rMask);
+#endif
         }
 
-        // compute bishop & rook attack tables
+        // pack each square's attacks into a contiguous range
+        int bishopOffset = 0, rookOffset = 0;
         for (int sq = 0; sq < 64; ++sq)
         {
-            const int bBits = 64 - bishopShifts[sq];
+            const int bBits = bit_count(bishopMasks[sq]);
             const int bOccCount = 1 << bBits;
+            assert(bishopOffset + bOccCount <= static_cast<int>(sizeof(bishopTable) / sizeof(U64)));
+            bishopAttacks[sq] = bishopTable + bishopOffset;
+            bishopOffset += bOccCount;
             for (int index = 0; index < bOccCount; ++index)
             {
                 U64 occ = set_occupancy(index, bBits, bishopMasks[sq]);
@@ -263,16 +223,17 @@ namespace Saherator::MoveGen
                     if (occ & bit_at(r * 8 + f)) break;
                 }
 
-                const U64 magicIndex = (occ * bishopMagics[sq]) >> bishopShifts[sq];
-                bishopAttacks[sq][magicIndex] = attacks;
+                bishopAttacks[sq][bishop_index(sq, occ)] = attacks;
             }
 
-            const int rBits = 64 - rookShifts[sq];
+            const int rBits = bit_count(rookMasks[sq]);
             const int rOccCount = 1 << rBits;
+            assert(rookOffset + rOccCount <= static_cast<int>(sizeof(rookTable) / sizeof(U64)));
+            rookAttacks[sq] = rookTable + rookOffset;
+            rookOffset += rOccCount;
             for (int index = 0; index < rOccCount; ++index)
             {
                 U64 occ = set_occupancy(index, rBits, rookMasks[sq]);
-                const U64 occMasked = occ & rookMasks[sq];
 
                 int r0 = rank_of(sq), f0 = file_of(sq);
                 U64 attacks = 0ULL;
@@ -297,11 +258,14 @@ namespace Saherator::MoveGen
                     if (occ & bit_at(r0 * 8 + f)) break;
                 }
 
-                const U64 magicIndex = (occMasked * rookMagics[sq]) >> rookShifts[sq];
-                rookAttacks[sq][magicIndex] = attacks;
+                rookAttacks[sq][rook_index(sq, occ)] = attacks;
             }
         }
     }
+
+    // =========================================
+    // ATTACK DETECTION
+    // =========================================
 
     bool square_attacked(const Board &board, int sq, Color bySide)
     {
@@ -332,6 +296,10 @@ namespace Saherator::MoveGen
         return false;
     }
 
+    // =========================================
+    // PSEUDO-LEGAL MOVE GENERATION
+    // =========================================
+
     void generate_pseudo_legal(const Board &board, MoveList &list)
     {
         list.clear();
@@ -353,14 +321,8 @@ namespace Saherator::MoveGen
                 while (targets)
                 {
                     int to = pop_lsb(targets);
-                    int cap = board.piece_at[to];
-                    list.add(
-                        encode_move(
-                            sq,
-                            to,
-                            pieceType,
-                            cap,
-                            cap != EMPTY ? MF_CAPTURE : 0));
+                    int captured = board.piece_at[to];
+                    list.add(encode_move(sq, to, pieceType, captured, captured != EMPTY ? MF_CAPTURE : 0));
                 }
             }
         };
@@ -379,82 +341,53 @@ namespace Saherator::MoveGen
             int startRank = (us == WHITE) ? 1 : 6;
             int promoRank = (us == WHITE) ? 7 : 0;
 
-            int one = sq + forward;
+            int singlePush = sq + forward;
 
             // single push
-            if (on_board(one) && !(occ & bit_at(one)))
+            if (on_board(singlePush) && !(occ & bit_at(singlePush)))
             {
-                if (rank_of(one) == promoRank)
+                if (rank_of(singlePush) == promoRank)
                 {
                     for (int promo : {W_Q, W_R, W_B, W_N})
                     {
-                        list.add(
-                            encode_move(
-                                sq,
-                                one,
-                                us == WHITE ? promo : promo + 6,
-                                EMPTY,
-                                MF_PROMO));
+                        list.add(encode_move(sq, singlePush, us == WHITE ? promo : promo + 6, EMPTY, MF_PROMO));
                     }
                 }
                 else
                 {
-                    list.add(
-                        encode_move(
-                            sq,
-                            one,
-                            us == WHITE ? W_P : B_P,
-                            EMPTY,
-                            0));
+                    list.add(encode_move(sq, singlePush, us == WHITE ? W_P : B_P, EMPTY, 0));
 
-                    // double push
+                    // double push from the starting rank
                     if (rank_of(sq) == startRank)
                     {
-                        int two = one + forward;
-                        if (on_board(two) && !(occ & bit_at(two)))
+                        int doublePush = singlePush + forward;
+                        if (on_board(doublePush) && !(occ & bit_at(doublePush)))
                         {
-                            list.add(
-                                encode_move(
-                                    sq,
-                                    two,
-                                    us == WHITE ? W_P : B_P,
-                                    EMPTY,
-                                    MF_PAWN2));
+                            list.add(encode_move(sq, doublePush, us == WHITE ? W_P : B_P, EMPTY, MF_PAWN2));
                         }
                     }
                 }
             }
 
             // captures
-            U64 caps = pawnAttacks[us][sq] & themOcc;
+            U64 captures = pawnAttacks[us][sq] & themOcc;
 
-            while (caps)
+            while (captures)
             {
-                int to = pop_lsb(caps);
-                int capPiece = board.piece_at[to];
+                int to = pop_lsb(captures);
+                int captured = board.piece_at[to];
 
                 if (rank_of(to) == promoRank)
                 {
                     for (int promo : {W_Q, W_R, W_B, W_N})
                     {
-                        list.add(
-                            encode_move(
-                                sq,
-                                to,
-                                us == WHITE ? promo : promo + 6,
-                                capPiece,
-                                MF_PROMO | MF_CAPTURE));
+                        list.add(encode_move(sq, to, us == WHITE ? promo : promo + 6, captured,
+                                             MF_PROMO | MF_CAPTURE));
                     }
                 }
                 else
                 {
-                    list.add(
-                        encode_move(
-                            sq,
-                            to,
-                            us == WHITE ? W_P : B_P,
-                            capPiece,
-                            MF_CAPTURE));
+                    list.add(encode_move(sq, to, us == WHITE ? W_P : B_P, captured, MF_CAPTURE));
                 }
             }
 
@@ -463,17 +396,12 @@ namespace Saherator::MoveGen
             {
                 if (pawnAttacks[us][sq] & bit_at(board.ep))
                 {
-                    int capSq = (us == WHITE) ? board.ep - 8 : board.ep + 8;
+                    int capturedSq = (us == WHITE) ? board.ep - 8 : board.ep + 8;
 
-                    if (board.piece_at[capSq] == (us == WHITE ? B_P : W_P))
+                    if (board.piece_at[capturedSq] == (us == WHITE ? B_P : W_P))
                     {
-                        list.add(
-                            encode_move(
-                                sq,
-                                board.ep,
-                                us == WHITE ? W_P : B_P,
-                                board.piece_at[capSq],
-                                MF_EP | MF_CAPTURE));
+                        list.add(encode_move(sq, board.ep, us == WHITE ? W_P : B_P, board.piece_at[capturedSq],
+                                             MF_EP | MF_CAPTURE));
                     }
                 }
             }
@@ -493,15 +421,10 @@ namespace Saherator::MoveGen
             while (targets)
             {
                 int to = pop_lsb(targets);
-                int cap = board.piece_at[to];
+                int captured = board.piece_at[to];
 
-                list.add(
-                    encode_move(
-                        sq,
-                        to,
-                        us == WHITE ? W_N : B_N,
-                        cap,
-                        cap != EMPTY ? MF_CAPTURE : 0));
+                list.add(encode_move(sq, to, us == WHITE ? W_N : B_N, captured,
+                                     captured != EMPTY ? MF_CAPTURE : 0));
             }
         }
 
@@ -541,15 +464,10 @@ namespace Saherator::MoveGen
             while (targets)
             {
                 int to = pop_lsb(targets);
-                int cap = board.piece_at[to];
+                int captured = board.piece_at[to];
 
-                list.add(
-                    encode_move(
-                        sq,
-                        to,
-                        us == WHITE ? W_Q : B_Q,
-                        cap,
-                        cap != EMPTY ? MF_CAPTURE : 0));
+                list.add(encode_move(sq, to, us == WHITE ? W_Q : B_Q, captured,
+                                     captured != EMPTY ? MF_CAPTURE : 0));
             }
         }
 
@@ -568,15 +486,10 @@ namespace Saherator::MoveGen
             while (targets)
             {
                 int to = pop_lsb(targets);
-                int cap = board.piece_at[to];
+                int captured = board.piece_at[to];
 
-                list.add(
-                    encode_move(
-                        sq,
-                        to,
-                        us == WHITE ? W_K : B_K,
-                        cap,
-                        cap != EMPTY ? MF_CAPTURE : 0));
+                list.add(encode_move(sq, to, us == WHITE ? W_K : B_K, captured,
+                                     captured != EMPTY ? MF_CAPTURE : 0));
             }
 
             // castling
@@ -588,8 +501,7 @@ namespace Saherator::MoveGen
                     !square_attacked(board, 5, BLACK) &&
                     !square_attacked(board, 6, BLACK))
                 {
-                    list.add(
-                        encode_move(4, 6, W_K, EMPTY, MF_CASTLE));
+                    list.add(encode_move(4, 6, W_K, EMPTY, MF_CASTLE));
                 }
 
                 if ((board.castling & CASTLE_WQ) &&
@@ -598,8 +510,7 @@ namespace Saherator::MoveGen
                     !square_attacked(board, 3, BLACK) &&
                     !square_attacked(board, 2, BLACK))
                 {
-                    list.add(
-                        encode_move(4, 2, W_K, EMPTY, MF_CASTLE));
+                    list.add(encode_move(4, 2, W_K, EMPTY, MF_CASTLE));
                 }
             }
             else
@@ -610,8 +521,7 @@ namespace Saherator::MoveGen
                     !square_attacked(board, 61, WHITE) &&
                     !square_attacked(board, 62, WHITE))
                 {
-                    list.add(
-                        encode_move(60, 62, B_K, EMPTY, MF_CASTLE));
+                    list.add(encode_move(60, 62, B_K, EMPTY, MF_CASTLE));
                 }
 
                 if ((board.castling & CASTLE_BQ) &&
@@ -620,12 +530,15 @@ namespace Saherator::MoveGen
                     !square_attacked(board, 59, WHITE) &&
                     !square_attacked(board, 58, WHITE))
                 {
-                    list.add(
-                        encode_move(60, 58, B_K, EMPTY, MF_CASTLE));
+                    list.add(encode_move(60, 58, B_K, EMPTY, MF_CASTLE));
                 }
             }
         }
     }
+
+    // =========================================
+    // REFERENCE LEGAL MOVE GENERATION
+    // =========================================
 
     void generate_legal(Board &board, MoveList &list)
     {
@@ -645,7 +558,7 @@ namespace Saherator::MoveGen
         }
 
         list.count = legal.count;
-        memcpy(list.moves, legal.moves, legal.count * sizeof(Move));
+        std::memcpy(list.moves, legal.moves, legal.count * sizeof(Move));
     }
 
 } // namespace Saherator::MoveGen

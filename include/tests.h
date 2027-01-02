@@ -5,7 +5,7 @@
 
 namespace Saherator::Tests
 {
-    // run between searches; uses tables initialized at UCI startup
+    // run between searches using the tables initialized at UCI startup
     void run(bool ownBook);
 
 } // namespace Saherator::Tests

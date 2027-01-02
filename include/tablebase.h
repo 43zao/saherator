@@ -19,13 +19,13 @@ namespace Saherator::Tablebase
     bool initialize(const std::string &path);
     unsigned largest();
 
-    // Check individual resources for diagnostics on partial installations.
+    // check for a specific file in the loaded directories
     bool has_file(const char *name);
 
     // returns WDL from the side-to-move perspective (-2 loss, 0 draw, +2 win)
     bool probe_wdl(const Board &board, int &wdl);
 
-    // Only an immediate draw can save a loss. Either kind can spoil a win.
+    // distinguish a draw on our move from one the opponent can choose
     enum class RootDraw { None, Immediate, OpponentReply };
 
     // use DTZ at the root, accounting for draws from game history

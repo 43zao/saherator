@@ -6,6 +6,10 @@
 
 namespace Saherator::TimeMan
 {
+    // =========================================
+    // TIME CONTROL AND ALLOCATION
+    // =========================================
+
     struct TimeControl
     {
         int wtime = -1;
@@ -32,15 +36,17 @@ namespace Saherator::TimeMan
 
     int allocate_time(const Board &board, const TimeControl &tc);
 
-    // apply a small, clock-safe bonus when the root position has many
-    // candidate or forcing moves;
-    // legalMoves and forcingMoves are collected only at root
+    // count captures and promotions once each in the root move list
     int adjust_time_for_complexity(
         const Board &board,
         const TimeControl &tc,
         int allocatedMs,
         int legalMoves,
         int forcingMoves);
+
+    // =========================================
+    // ITERATION TIMING AND DEADLINES
+    // =========================================
 
     struct IterationInfo
     {

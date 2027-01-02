@@ -11,20 +11,30 @@ permissions:
 
 jobs:
   build:
-    name: Build (${{ matrix.platform }})
+    name: Build (${{ matrix.platform }}${{ matrix.variant }})
     runs-on: ${{ matrix.os }}
 
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-24.04, windows-latest]
+        cpu: [x86-64, x86-64-v2, x86-64-v3]
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             platform: linux-x64
             suffix: ""
-
           - os: windows-latest
             platform: windows-x64
             suffix: ".exe"
+          - cpu: x86-64
+            variant: ""
+          - cpu: x86-64-v2
+            variant: "-v2"
+          - cpu: x86-64-v3
+            variant: "-v3"
+
+    env:
+      CPU_TARGET: ${{ matrix.cpu }}
 
     steps:
       - name: Checkout repository
@@ -49,9 +59,10 @@ jobs:
             -DSAHERATOR_VERSION="$GITHUB_REF_NAME" \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="${GITHUB_WORKSPACE}/dist" \
+            -DCMAKE_EXE_LINKER_FLAGS="-static" \
             -DSAHERATOR_EMBED_OPENING_BOOK=ON \
             -DSAHERATOR_OPENING_BOOK_FILE="${GITHUB_WORKSPACE}/opening-book/komodo.bin" \
-            -DSAHERATOR_NATIVE_OPTIMIZATION=OFF
+            -DSAHERATOR_X86_TARGET="$CPU_TARGET"
 
       - name: Configure CMake (Windows)
         if: runner.os == 'Windows'
@@ -64,7 +75,7 @@ jobs:
             -DCMAKE_EXE_LINKER_FLAGS="-static -static-libgcc -static-libstdc++" \
             -DSAHERATOR_EMBED_OPENING_BOOK=ON \
             -DSAHERATOR_OPENING_BOOK_FILE="${PWD}/opening-book/komodo.bin" \
-            -DSAHERATOR_NATIVE_OPTIMIZATION=OFF
+            -DSAHERATOR_X86_TARGET="$CPU_TARGET"
 
       - name: Build (Linux)
         if: runner.os == 'Linux'
@@ -79,7 +90,7 @@ jobs:
         shell: bash
         env:
           SUFFIX: ${{ matrix.suffix }}
-          PLATFORM: ${{ matrix.platform }}
+          PLATFORM: ${{ matrix.platform }}${{ matrix.variant }}
         run: |
           mkdir -p release-assets
           asset="release-assets/Saherator-${GITHUB_REF_NAME}-${PLATFORM}${SUFFIX}"
@@ -94,7 +105,7 @@ jobs:
       - name: Upload build artifact
         uses: actions/upload-artifact@v7
         with:
-          name: saherator-${{ github.ref_name }}-${{ matrix.platform }}
+          name: saherator-${{ github.ref_name }}-${{ matrix.platform }}${{ matrix.variant }}
           path: release-assets/*
           if-no-files-found: error
           retention-days: 7
@@ -112,7 +123,7 @@ jobs:
           merge-multiple: true
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
           name: Saherator ${{ github.ref_name }}

@@ -7,6 +7,10 @@
 
 namespace Saherator::Tablebase
 {
+    // =========================================
+    // FATHOM POSITION AND MOVE CONVERSION
+    // =========================================
+
     static bool loaded = false;
     static std::vector<std::string> directories;
 
@@ -96,6 +100,10 @@ namespace Saherator::Tablebase
         return false;
     }
 
+    // =========================================
+    // TABLEBASE LOADING
+    // =========================================
+
     bool initialize(const std::string &path)
     {
 #ifdef _WIN32
@@ -103,7 +111,7 @@ namespace Saherator::Tablebase
 #else
         constexpr char separator = ':';
 #endif
-        // Fathom expects a nonempty directory after the last separator.
+        // skip empty directories so the path passed to Fathom has no trailing separator
         directories.clear();
         std::istringstream input(path);
         std::string directory, normalized;
@@ -134,6 +142,10 @@ namespace Saherator::Tablebase
         return loaded ? TB_LARGEST : 0;
     }
 
+    // =========================================
+    // WDL PROBING
+    // =========================================
+
     bool probe_wdl(const Board &board, int &wdl)
     {
         if (!can_probe(board) || board.halfmove != 0) return false;
@@ -158,6 +170,10 @@ namespace Saherator::Tablebase
         wdl = convert_wdl(result);
         return true;
     }
+
+    // =========================================
+    // ROOT PROBING
+    // =========================================
 
     RootStatus probe_root(const Board &board, Move &move, int &wdl,
                           const std::function<RootDraw(Move)> &draws)
@@ -199,9 +215,10 @@ namespace Saherator::Tablebase
         Attacks::generate_legal_fast(board, legalMoves);
         if (!decode_root_move(result, board, legalMoves, move)) return RootStatus::Unavailable;
 
-        // Keep Fathom's choice unless repetition changes the achievable outcome.
+        // a draw stays a draw even if the move repeats
         if (!draws || wdl == 0 || (wdl > 0 && draws(move) == RootDraw::None)) return RootStatus::MoveFound;
 
+        // we can only save a loss if our move draws immediately
         if (wdl < 0)
         {
             for (int i = 0; i < legalMoves.count; ++i)
@@ -214,7 +231,8 @@ namespace Saherator::Tablebase
         }
         else
         {
-            // The preferred win allows a draw. Keep it if no other win exists.
+            // keep the original move as a draw unless another move wins
+            // prefer the shortest DTZ among the remaining wins
             wdl = 0;
             unsigned shortest = FIFTY_MOVE_PLIES + 1;
             for (unsigned entry : alternatives)

@@ -7,18 +7,18 @@
 
 // Searches a given position for the best move within a time or depth limit.
 
-// IMPLEMENTS:
-// Alpha-beta pruning negamax search with principal variation search
+// Search features:
+// Negamax alpha-beta with principal variation search
 // Iterative deepening with aspiration windows and optional Lazy SMP
 // Transposition table (2-way buckets, depth and generation aging)
 // Staged move generation and ordering: TT move, SEE with MVV-LVA, killers, quiet, continuation and capture history
-// Pawn correction history in main search and quiescence
+// Pawn and piece correction history in main search and quiescence
 // Quiescence search with promotions, check evasions, stalemate detection, SEE and delta pruning
 // Shallow SEE pruning of losing captures outside the principal variation
 // Late move reductions, late move pruning, history pruning, futility pruning
-// Reverse futility pruning, null move pruning, ProbCut
+// Razoring, reverse futility pruning, null move pruning, ProbCut
 // Internal iterative reduction, mate distance pruning
-// Singular extensions (bounded by distance from the root)
+// Bounded singular, checking and pawn push extensions, multi-cut pruning
 // Syzygy tablebase probing and opening book
 // Repetition, insufficient material, 50-move draw / stalemate / checkmate detection
 // Time management with separate soft and hard limits
@@ -26,6 +26,10 @@
 
 namespace Saherator::Search
 {
+    // =========================================
+    // SEARCH RESULTS AND UCI REPORTING
+    // =========================================
+
     constexpr int MAX_SEARCH_DEPTH = 64;
 
     struct SearchResult
@@ -52,6 +56,10 @@ namespace Saherator::Search
 
     using InfoHandler = std::function<void(const SearchInfo &)>;
 
+    // =========================================
+    // SEARCH WORKER
+    // =========================================
+
     class HelperPool;
 
     class SearchWorker
@@ -63,7 +71,8 @@ namespace Saherator::Search
         void new_game();
         SearchResult find_best_move(Board &board, int maxDepth = MAX_SEARCH_DEPTH,
                                     HelperPool *pool = nullptr);
-        int negamax(Board &board, int depth, int alpha, int beta);
+
+        int search_node(Board &board, int depth, int alpha, int beta, bool allowNullMove = true);
         int quiescence(Board &board, int alpha, int beta);
 
     private:
@@ -83,18 +92,17 @@ namespace Saherator::Search
         }
 
         void reset_root(const Board &board);
-        SearchResult search_iterations(Board &board, const MoveGen::MoveList &rootMoves,
-                                       int maxDepth, HelperPool *pool);
+        SearchResult iterative_deepening(Board &board, const MoveGen::MoveList &rootMoves,
+                                         int maxDepth, HelperPool *pool);
+        SearchResult search_root(Board &board, const MoveGen::MoveList &rootMoves,
+                                 int depth, int alpha, int beta);
 
         bool is_repetition(const Board &board) const;
         bool allows_repetition(Board &board) const;
         int mate_plies(int score) const;
         int extract_pv(Board &board, Move first, Move *pv, int maxLen, int depth) const;
         bool probcut(Board &board, const MoveGen::MoveList &moves, int depth, int threshold, int staticEval);
-        bool is_singular(Board &board, Move excluded, int depth, int threshold);
-        int search_node(Board &board, int depth, int alpha, int beta, bool canNull);
-        SearchResult search_root(Board &board, const MoveGen::MoveList &rootMoves,
-                                 int depth, int alpha, int beta);
+        int search_alternatives(Board &board, Move excluded, int depth, int threshold);
     };
 
 } // namespace Saherator::Search

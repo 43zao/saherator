@@ -67,6 +67,7 @@ Both scans and `pop_lsb()` require a nonzero bitboard. The scans and population 
 | `pieces[12]` | One bitboard per piece and color for move generation and attacks |
 | `piece_at[64]` | Piece ID at each square, or `EMPTY` |
 | `occ[3]` | White, black and combined occupancy |
+| `checkers` | Pieces checking the side to move, or `UNKNOWN_CHECKERS` until computed |
 
 ### Board State
 
@@ -78,6 +79,10 @@ Both scans and `pop_lsb()` require a nonzero bitboard. The scans and population 
 - Zobrist hash
 - undo stack
 - number of plies on the undo stack (`ply`)
+
+### Incremental Updates
+
+Making and unmaking a move updates the affected piece bitboards, mailbox squares and color occupancies directly. Combining the two color occupancies gives `occ[BOTH]`. Castling also moves the rook, and en passant removes the captured pawn one rank behind the target. Masks for the source and destination squares clear lost castling rights. Undo restores the saved rights and Zobrist key.
 
 ### Undo System
 
@@ -119,21 +124,17 @@ The `movegen` module provides pseudo-legal generation and attack tables. Use `At
 
 Call `MoveGen::init_movegen()` once to precompute pawn pushes, pawn attacks, reverse pawn attacks, knight moves, king moves and sliding attack tables.
 
-### Magic Bitboards
+### Sliding Piece Tables
 
-Bishops and rooks use magic bitboards. Queens combine both attack patterns.
+Each square gets one entry per subset of its relevant blockers. The bishop and rook tables hold 5,248 and 102,400 bitboards respectively, totaling 841 KiB. Queens combine both attack patterns.
 
-For each sliding piece, mask the relevant occupancy bits, multiply by the square's magic number and shift the product to get the attack table index.
+On x86-64 builds with BMI2, including the v3 release, PEXT extracts the relevant occupancy bits into a dense index. The baseline and v2 releases mask the occupancy, multiply by the square's magic number and shift the product to index the same-sized tables.
 
-### Incremental Updates
+### Reference Attack Detection
 
-Making and unmaking a move updates the affected piece bitboards and mailbox squares directly. `update_occupancies()` then recomputes both colors’ occupancy masks from the twelve piece bitboards and combines them.
+The reference generator uses `square_attacked()` for castling and king safety. Tests also use it after making a move to verify the prediction from [`gives_check()`](#check-detection).
 
-### Legacy Attack Detection
-
-The reference generator uses `square_attacked()` for castling and king safety. Perft also uses it to count checks. Search calls `Attacks::is_in_check()`, which uses `Attacks::attackers_to()`.
-
-### Legacy Legal Move Generation
+### Reference Legal Move Generation
 
 The reference generator `generate_legal()` calls `generate_pseudo_legal()`, makes each candidate move, checks king safety and unmakes the move. Tests compare this move list with the one from `Attacks::generate_legal_fast()`, which root search and [perft](#perft) use. Tests also compare the staged picker against the full list and check single moves against the reference generator.
 
@@ -149,15 +150,22 @@ The fast generator computes checks and pins once per position. The tactical stag
 U64 attackers_to(const Board &board, int sq, U64 occ, Color side);
 ```
 
-Returns a bitboard of all pieces of a given side attacking a square.
+Returns the pieces of `side` attacking `sq`. The supplied occupancy controls which squares block sliding attacks. Piece identities still come from the board, so callers simulating a capture must exclude the captured piece from the result.
 
 ### Check Detection
 
 ```cpp
+bool is_in_check(Board &board);
 bool is_in_check(const Board &board);
+bool gives_check(const Board &board, Move move);
+int count_checks(const Board &board, const MoveGen::MoveList &moves);
 ```
 
-`is_in_check()` calls `attackers_to()` on the moving side's king square and checks for enemy attackers.
+On a search worker's board, `is_in_check()` caches the result of `attackers_to()` for the moving side's king. Move generation reuses this bitboard when computing `GenState`. The const overload can read the cache without writing to it. Making or unmaking any move, including a null move, invalidates the cache.
+
+`gives_check()` takes a legal move and leaves the board untouched. It checks pawn and knight attacks from the destination and traces sliding attacks from the opposing king using the occupancy after the move. This catches discovered checks, including a rook check along a rank opened by en passant. Castling moves the rook as well, and promotions use the promoted piece.
+
+`count_checks()` shares the same `CheckInfo` calculation as quiet check generation. It computes direct check squares and blockers once for the entire list. Castling, en passant and promotions use `gives_check()` individually.
 
 ### Generation State (`GenState`)
 
@@ -222,7 +230,7 @@ void generate_captures(const Board &board, MoveGen::MoveList &list,
                        bool includeQuietPromotions = false);
 ```
 
-By default this generates only legal captures. Quiescence enables quiet promotions as well, including all three underpromotions.
+By default this generates only legal captures. Quiescence enables quiet promotions as well, including all three underpromotions. After generating quiet promotions, the pawn capture loop uses reverse pawn attacks from enemy targets on the check mask to skip pawns with no candidates. The en passant target is included separately because the captured pawn can be the checker.
 
 ---
 
@@ -267,7 +275,7 @@ setoption name BookFile value /path/to/my-book.bin
 setoption name SyzygyPath value /path/to/syzygy
 ```
 
-The engine allocates the transposition table (TT) at startup using the default hash size. Changing `Hash` stops an active search, resizes the table and clears its previous contents. If the requested allocation fails, the previous table is retained.
+The engine allocates the transposition table (TT) at startup using the default hash size. A valid `Hash` request stops the search and clears the table. The engine reports the allocated size after rounding down to a power of two. If allocation fails, it keeps the previous table and its contents.
 
 The engine loads the selected opening book at startup. Use `setoption name BookFile value <empty>` to unload the current book. In an embedded build, `setoption name BookFile value <embedded>` selects the compiled-in book again. For a relative path, the engine checks the working directory and its parent. If the compiler recorded an absolute source path, the engine also checks the project source directory. If the book cannot be loaded, the engine continues with normal search and reports a load error when `BookFile` is changed through UCI.
 
@@ -288,9 +296,9 @@ The engine applies the entire move list to a temporary position. A malformed FEN
 
 ### Move Conversion
 
-`Saherator::move_to_string()` in `utils.h` converts a packed move to UCI coordinates. Parsing, PV output, best moves and perft divide share this formatter.
+`Saherator::move_to_string()` in `utils.h` converts a packed move to UCI coordinates. Promotion parsing, PV output, best moves and perft divide share this formatter.
 
-`parse_move()` converts UCI move notation into the engine's internal move representation by generating legal moves and matching the supplied string.
+`parse_move()` matches the source and destination squares against the legal move list. Only promotions need a fifth character, which selects the promoted piece.
 
 - `e2e4`
 - `e7e8q` (promotion)
@@ -299,21 +307,41 @@ If a move cannot be matched against the legal move list, `parse_move()` returns 
 
 ### Self-Tests and Benchmarks
 
-Send `test` to stop any current search or perft and run the suite synchronously. It checks startup tables, board state and undo, move generation, perft statistics, evaluation, SEE, ordering, transposition tables, time controls, search, Lazy SMP, Polyglot and Syzygy. Regression tests cover staged generation, underpromotion ordering, capture history aging, continuation history across null moves, pawn correction, quiet checks, ProbCut bounds and board restoration. They also check root draws, stalemate before pruning cutoffs, insufficient material, TT aging and replacement, clock isolation near the 50-move limit and score conversion at the undo stack limit. The tests use private boards, workers and hash tables. They temporarily disable book moves during search and restore the original `OwnBook` setting.
+Send `test` in the UCI console for a quick check. It stops any running search or perft and runs synchronously on private boards, workers and hash tables. It temporarily disables book moves for the search tests and restores `OwnBook` afterward.
 
-Each group reports `PASS`, `FAIL` or `SKIP`. The last line starts with `info string test PASS` or `info string test FAIL` and gives the counts. A live book probe needs an enabled book with a starting position entry. The live KQvK tests need `KQvK.rtbw` for WDL and additionally `KQvK.rtbz` for the root move. Missing files skip only the probes that depend on them.
+Each group prints `PASS`, `FAIL` or `SKIP`. The final `info string test` line gives the overall result and counts. The live book check needs an enabled book with a move for the starting position. The KQvK checks need `KQvK.rtbw` for WDL and `KQvK.rtbz` as well for the root move.
 
-The `info string bench` lines report nodes, elapsed milliseconds and NPS. Perft uses startpos at depth 5 and Kiwipete at depth 4. The search benchmark uses three positions at depth 10 with one thread and a fresh 4 MB hash table for each position. Speed is informational and varies with hardware and system load.
+The three `info string bench` lines report nodes, elapsed milliseconds and NPS. Speed varies with hardware and system load and does not affect the test result.
 
-Run `python3 tests/test_uci.py /path/to/Saherator` for the full suite. The script uses only the Python standard library and exits with a nonzero status on failure. It runs the internal tests with a temporary Polyglot book and checks protocol responses, 35 KQvK mates in two at depth 3, mate reporting in long games, cumulative ponder statistics, rejected commands, position preservation and cancellation.
+| Benchmark | Depth | Setup |
+| --- | ---: | --- |
+| Starting position | 5 | Perft with move statistics |
+| Kiwipete | 4 | Perft with move statistics |
+| Search | 10 | Three positions, one thread, fresh 4 MiB hash table per position |
 
-The script looks for local tables in `tablebases/syzygy-3-5`. It checks terminal scores and immediate and next-turn repetitions using a temporary Polyglot book. When both KQvK files are available, it also tests avoiding repetition in a win and securing an immediate draw in a loss. It checks empty path entries and uses temporary WDL-only directories for KRvK and KQvK when those files are available. It also enables the local tables for the main self-test run when KQvK WDL is present. With `KRvK.rtbw` it checks that a previously cached ordinary score cannot hide a win after a capture, and that disabling Syzygy or selecting a missing path clears the cached win. With `KRvKB.rtbw` as well, it checks the corresponding draw.
+For the full suite, run the following from the project root with Python 3. The script uses only the standard library and exits with a nonzero status on failure.
 
-The release workflow adds `--release-version <tag>`. Before changing any UCI options, the script verifies the engine name and tag, checks that `BookFile` defaults to `<embedded>` and requires a legal starting move at depth 0 from a `go depth 1` request. A missing book entry would trigger normal search at depth 1 and fail the check.
+```sh
+python3 tests/test_uci.py /path/to/Saherator
+```
+
+The script runs the internal tests with a temporary book. It also checks 35 KQvK mates in two, mate scores near the undo limit, pondering, cancellation, hash sizing and recovery from invalid commands and book files.
+
+Optional Syzygy tests use files in `tablebases/syzygy-3-5`. With partial sets, the script runs only the checks supported by the available files.
+
+| Files | Additional checks |
+| --- | --- |
+| KQvK WDL and DTZ | Avoid a repetition when winning and take an immediate draw when losing |
+| KRvK WDL | Probe after a capture and clear cached wins when the path changes |
+| KRvK and KRvKB WDL | Distinguish a tablebase draw from a win after a capture |
+
+The release workflow adds `--release-version <tag>`. Before changing any options, the script checks the UCI name and tag, the embedded book default and a legal book move from the starting position. A book hit reports depth 0 even though the script requested depth 1.
 
 ### Perft
 
 Run `go perft <depth>` with a positive depth no greater than the number of free undo slots. The worker counts nodes on a copy of the board while the UCI loop continues answering commands such as `isready`.
+
+On the last ply, perft counts legal moves directly. It reads captures, en passant, castling and promotions from the move flags and uses [`count_checks()`](#check-detection) for each list of legal moves. A double check counts once. This avoids making and undoing every leaf move.
 
 Each root move prints as soon as its count finishes. The final summary includes nodes, captures, en passant captures, castles, promotions, checks, elapsed time and NPS. Wait for the `Time:` line before starting another run.
 
@@ -368,6 +396,8 @@ During a ponder search, `ponderhit` resumes normal timing and `stop` ends the se
 
 All numeric parameters must be whole decimal integers. `movetime` and `movestogo` must be positive. Clocks and increments can be zero. In clock mode, a remaining time of 0 or 1 ms gives the side to move a nominal budget of 1 ms. Missing values, overflow and out-of-range values produce an `info string` message and leave any running search in progress.
 
+The parser ignores unknown tokens. For example, `go nodes 100000` behaves like a bare `go` and requires `stop`. Use `go depth` or `go movetime` for a bounded search.
+
 A clock-based search requires `wtime` when White moves and `btime` when Black moves. Supplying only the other clock, increments or `movestogo` is an error unless `depth`, `movetime`, `infinite` or `perft` provides an independent limit. With only the opponent’s clock and a depth limit, the engine searches by depth.
 
 A bare `go` starts infinite mode. Explicit `infinite` overrides clock and `movetime` deadlines. If a depth limit is also present, the engine waits for `stop` after completing that depth. [`go perft`](#perft) runs independently and returns its counts as soon as it finishes.
@@ -418,7 +448,7 @@ Each 16-byte record stores multi-byte fields in big-endian order.
 | Move weight  | 2 bytes |
 | Learn value  | 4 bytes |
 
-The file must contain complete records and be sorted by position key. Invalid, unsorted, or empty files are rejected. The `learn` value is read as part of each record. Move choice is weighted by the record's `weight` field.
+The engine rejects empty files, incomplete records and keys out of order. It reads the embedded book directly from the executable and keeps an external book in a single buffer. A binary search finds the first record for the position. The probe then reads moves and weights until the key changes. It ignores the `learn` field.
 
 ### Position and Move Handling
 
@@ -455,7 +485,9 @@ cmake -S . -B build-embedded \
 cmake --build build-embedded --config Release
 ```
 
-`SAHERATOR_OPENING_BOOK_FILE` defaults to `${PROJECT_SOURCE_DIR}/opening-book/komodo.bin`. When embedding is enabled, CMake checks that the file exists and contains complete 16-byte records, then generates a header in the build directory containing the book bytes. The executable loads that data when `BookFile` is `<embedded>`, so the `.bin` file is only needed at build time. `BookFile` can still be changed through UCI to use an external book instead. CMake tracks the input book and the list of source files in `src/`. A normal build automatically reconfigures after the book changes or a source file is added or removed.
+`SAHERATOR_OPENING_BOOK_FILE` defaults to `${PROJECT_SOURCE_DIR}/opening-book/komodo.bin`. CMake checks for complete 16-byte records and writes the book bytes to `embedded_book_data.h` in the build directory. On subsequent configurations it reuses the header if the book's SHA-256 digest matches the cached value. CMake regenerates the header if it is missing or the book contents have changed.
+
+The executable reads the embedded data directly, so the `.bin` file is only needed at build time. You can still select an external book through `BookFile`. A normal build automatically reconfigures when the book changes or you add or remove a source file in `src/`.
 
 ---
 
@@ -495,11 +527,22 @@ Fathom is included under its MIT license in `third_party/fathom`. The Syzygy fil
 
 The piece-square tables and positional weights are based on a Texel fit using 1,009,936 training positions and 113,755 validation positions from depth-10 self-play. Games were split before fitting so that positions from the same game stayed together. The training target combined 60% game result with 40% calibrated search score, both from White's perspective. Validation measured prediction error against game results alone.
 
-Material values and the king attack weights stayed fixed during fitting. Several positional weights were adjusted afterward. The tables below describe the weights compiled into the engine. [Pawn correction history](#pawn-correction-history) adjusts scores during search and leaves these weights unchanged.
+A later fit kept the piece-square tables fixed and adjusted material and positional terms using two depth-10 datasets with 2,112,556 training rows and 240,836 validation rows in total. The target combined 65% game result with 35% calibrated search probability.
+
+On the same validation positions, mean squared error against game results fell from 0.091037 (`2afc726`) to 0.090452 after retuning. Each evaluation was converted to White’s perspective and mapped to an expected score with `1 / (1 + exp(-0.0061420863 * cp))`.
+
+The tables below describe the weights compiled into the engine. [Correction history](#correction-history) adjusts scores during search and leaves these weights unchanged.
 
 ### Material and Piece-Square Tables (PSQT)
 
 [`eval.h`](../include/eval.h) defines the base material values (`mgValue` and `egValue`). [`eval.cpp`](../src/eval.cpp) defines the positional weights and the two piece-square tables for each piece type. At startup, `init_eval()` adds the material values to the square bonuses. White uses the square index directly (`a1 = 0`), and Black uses `sq ^ 56` to mirror the ranks.
+
+| Phase | Pawn | Knight | Bishop | Rook | Queen |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| MG | 86 | 351 | 417 | 503 | 1083 |
+| EG | 102 | 314 | 335 | 545 | 987 |
+
+The search uses MG values for delta pruning. [SEE](#static-exchange-evaluation-seeh) keeps its own fixed exchange values.
 
 ### Game Phase System
 
@@ -515,12 +558,20 @@ At phase 24 only the MG score contributes. At phase 12 the scores have equal wei
 
 ### Pawn Structure
 
+Each evaluation thread has a direct-mapped pawn hash table with 2,048 entries (64 KiB). This size delivered the highest single-threaded NPS among the six sizes tested on a Ryzen 5 7535HS while using half the memory of the 4,096-entry table. Each entry stores both pawn bitboards, the combined passed-pawn mask and the MG and EG scores for pawn material, piece-square values and structure. A lookup must match both bitboards exactly. A collision replaces the slot without changing the evaluation.
+
+The evaluator checks clear paths, enemy blockers and king distances on every call because these can change without a pawn move. The cache is private to the evaluator and independent of the UCI hash budget and [correction history](#correction-history).
+
 | Term | Applied to | MG | EG |
 | --- | --- | ---: | ---: |
 | Doubled | Each extra pawn on a file | −12 | −18 |
 | Isolated | Each pawn with no friendly pawn on either adjacent file | −13 | −9 |
-| Connected | Each pawn defended by a friendly pawn | +13 | +9 |
-| Phalanx | Each pawn with a friendly pawn beside it on the same rank | +5 | +5 |
+| Connected | Each pawn defended by a friendly pawn | +18 | +4 |
+| Phalanx | Each pawn with a friendly pawn beside it on the same rank | +5 | +1 |
+| Phalanx advancement | Per rank beyond the third, per phalanx pawn | +5 | +8 |
+| Advanced pawn | Each pawn on its relative sixth or seventh rank | +11 | −4 |
+
+For example, each pawn in a fifth-rank phalanx receives 15 MG / 17 EG. The advanced-pawn adjustment applies independently of the piece-square and passed-pawn bonuses.
 
 #### Passed Pawns
 
@@ -537,18 +588,36 @@ The EG rank bonus peaks on the sixth rank. The pawn's piece-square value also ch
 - An unobstructed file ahead of the passer adds 2 MG / 21 EG.
 - An enemy piece immediately ahead subtracts one quarter of the rank bonus, rounded down separately for MG and EG.
 
+From the fourth rank onward, the endgame score also accounts for how quickly each king can reach the square immediately ahead of the passer. Distance is the larger of the file and rank differences, ignoring obstacles. For a pawn on relative rank `r` (4–7), the adjustment in cp is `(r - 3) * (4 * enemyDistance - 3 * friendlyDistance - 2)`. For example, moving the defending king one step closer to the next push costs a fifth-rank passer 8 cp.
+
 ### Piece Mobility
 
-Safe mobility counts attacked squares after excluding friendly pieces and squares controlled by enemy pawns. Each qualifying square contributes the following bonus.
+Safe mobility counts attacked squares after excluding friendly pieces and squares controlled by enemy pawns. Below the target, each missing square costs an additional penalty. The evaluator looks up both phase scores in a table computed at compile time.
 
-| Piece | MG | EG |
+| Piece | MG per square | EG per square | Target | MG penalty per missing square | EG penalty per missing square |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Knight | 4 | 2 | 4 | 2 | 8 |
+| Bishop | 2 | 3 | 5 | 3 | 6 |
+| Rook | 3 | 3 | 5 | 0 | 5 |
+| Queen | 1 | 5 | 0 | 0 | 0 |
+
+For example, a knight with two safe squares scores 4 MG / −12 EG. With four safe squares it scores 16 MG / 8 EG.
+
+### Threats
+
+Each target scores once per applicable row. Here a piece means a knight, bishop, rook or queen. The two attack maps for each side track squares attacked at least once and at least twice. Each non-pawn contributes separately, including the king. All pawn attacks together count as one source.
+
+| Target | MG | EG |
 | --- | ---: | ---: |
-| Knight | 5 | 6 |
-| Bishop | 4 | 6 |
-| Rook | 2 | 5 |
-| Queen | 1 | 7 |
+| Attacked, undefended pawn | +8 | +34 |
+| Attacked, undefended piece | +10 | +17 |
+| Piece attacked by a pawn | +41 | +30 |
+| Rook or queen attacked by a minor, or queen attacked by a rook | +30 | +12 |
+| Piece without pawn support attacked by a minor | +9 | +13 |
+| Piece without pawn support attacked by a rook | +12 | +20 |
+| Piece without pawn support attacked at least twice and defended at most once | +23 | +18 |
 
-For example, ten safe squares for a queen contribute 10 cp to the MG score and 70 cp to the EG score.
+A pawn attacking an undefended rook earns 51 MG / 47 EG. Two pawns attacking that rook earn the same amount. The masks include pinned pieces. Search uses [SEE](#static-exchange-evaluation-seeh) to check actual recaptures.
 
 ### Piece Outposts
 
@@ -566,44 +635,56 @@ The file bonuses are mutually exclusive. The seventh-rank bonus stacks with eith
 
 ### Bishop Pair
 
-A side with at least two bishops receives a single bonus of 20 MG / 55 EG.
+A side with at least two bishops receives a single bonus of 27 MG / 55 EG.
+
+Each bishop also scores the pawns on squares of its own color. Each friendly pawn costs 6 cp in both phases. Each enemy pawn costs 3 MG and adds 1 EG.
 
 ### Opposite-Colored Bishops
 
 When each side has one bishop, the bishops occupy opposite-colored squares and neither side has a knight, rook or queen, the engine multiplies the endgame score by 3/4 before blending. The middlegame score and tempo bonus are unchanged.
 
-### King Safety (Middlegame Only)
+### King Safety
 
-#### Pawn Shield
+#### Pawn Shield (MG)
 
 While the opponent has a queen, the engine checks the king's file and each adjacent file. A friendly pawn one rank ahead contributes +8 cp. If that square exists but lacks a friendly pawn, the penalty is 17 cp. A friendly pawn two ranks ahead independently adds 6 cp. A file with only the farther pawn therefore scores −11 cp.
 
-#### Enemy Attack Pressure
+#### Enemy Attack Pressure (MG)
 
 The king zone includes the king's neighboring squares and up to three squares two ranks ahead. Danger starts when at least two enemy pieces attack the zone. A pawn contributes 1 attack unit, a knight or bishop 2, a rook 3 and a queen 5. Each attacker contributes one more unit for every zone square it attacks beyond the first.
 
 The penalty in cp is `units * units / 4 + 3 * attackers` using integer division. The engine halves the penalty if the attacking side has no queen, then caps it at 120 cp.
 
+#### Safe Checks and Weak Squares
+
+The evaluator traces knight moves and sliding rays from the enemy king and intersects them with the attacking side’s piece attacks. A checking square must be free of friendly pieces. It qualifies if undefended, or if attacked at least twice and defended only by the enemy king or queen. These are potential checks based on the current occupancy. Move generation handles legality.
+
+| Checking piece | MG | EG |
+| --- | ---: | ---: |
+| Knight | 35 | 0 |
+| Bishop | 9 | 14 |
+| Rook | 48 | 0 |
+| Queen | 20 | 32 |
+
+Each piece type earns its bonus at most once. Each square immediately adjacent to the enemy king adds 19 MG if attacked at least twice, plus 5 MG if attacked and defended only by the king.
+
 ### Evaluation Flow
 
-The evaluator applies these steps in order.
+1. Compute each side’s pawn attacks with two file-masked shifts.
+2. Probe the pawn cache, then adjust passed-pawn scores for clear paths, blockers and king distances.
+3. Visit each side’s pieces by type. Accumulate non-pawn material, PSQT and phase, and use each attack mask immediately for mobility and king danger. Score minor-piece outposts and pawns on each bishop’s color in the same pass.
+4. Score potential checks, king pressure and threats using the combined attack masks. Apply rook file and rank bonuses, the bishop pair bonus and opposite-colored bishop scaling.
+5. Add middlegame pawn shelter, blend the phase scores, then apply the side-to-move sign and tempo bonus.
 
-1. Piece loop (material + PSQT + phase)
-2. Attack-map construction
-3. Pawn structure evaluation (including passed pawns)
-4. Piece mobility and outpost evaluation
-5. Rook file and rank bonuses
-6. Bishop pair bonus
-7. Opposite-colored bishop scaling
-8. King safety
-9. Final tapered blend
-10. Side-to-move adjustment and tempo bonus
+For each color and king square, the evaluator precomputes the king zone and two pawn shield masks. Counting friendly pawns in each mask gives the shelter bonuses. Empty or enemy-occupied squares in the nearer mask incur the missing-pawn penalty.
+
+To count attacks, the evaluator reverses the pawn attack direction from the enemy king zone to identify candidate attackers. Counting their hits individually preserves multiple attackers on the same square without storing per-square attack maps.
 
 Search handles fifty-move draws. The halfmove clock does not affect static evaluation.
 
 ### Side-to-Move Adjustment
 
-The engine accumulates scores from White's perspective. It flips the sign if Black is to move and adds a **2 cp tempo bonus**.
+The engine accumulates scores from White's perspective. It flips the sign if Black is to move and adds a **4 cp tempo bonus**. The starting position is symmetric, so its static evaluation is +4 cp.
 
 ```cpp
 return (board.stm == WHITE ? score : -score) + tempo;
@@ -626,7 +707,7 @@ Both functions take a legal move. `SEE::see()` estimates the material gain in ce
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Exchange value (cp) | 100 | 320 | 330 | 500 | 900 |
 
-These fixed values are independent of the tapered evaluation. After the initial move, each side may stop or recapture on the destination square with its least valuable legal attacker. Ties use the lowest square index. Each vacated square can reveal a sliding attacker. The engine checks king safety after each candidate recapture, including moves along a pin ray and king captures. A legal king capture ends the exchange.
+These fixed values are independent of the tapered evaluation. After the initial move, each side may stop or recapture on the destination square with its least valuable legal attacker. Ties use the lowest square index. The engine tries pawns and knights before looking up sliding attackers. If the king stays put, only a sliding attack can be uncovered by vacating the recapturing piece’s square. King captures require a full attack test on the destination. A legal king capture ends the exchange.
 
 En passant removes the pawn from its actual square. The initial promotion uses the chosen piece, and recapturing pawns promote to queens. Castling scores zero. SEE cannot account for intermediate moves on other squares or positional compensation.
 
@@ -644,12 +725,12 @@ For example, a queen taking a pawn and immediately falling to an unanswered reca
 
 | Component | Lifetime and ownership |
 | --- | --- |
-| `SearchState` in `search_state.h` | Per-worker node counter, root ply, depth, previous best move, evaluation stack, move ordering history and pawn correction history |
+| `SearchState` in `search_state.h` | Per-worker node counter, root ply, depth, previous best move, evaluation stack, move ordering history and correction history |
 | `SearchControl` in `search_state.h` | Atomic stop and ponder flags shared with UCI, plus the time manager |
 | `TT::Table` in `tt.h` | Persists between searches. All workers share the table. Resizing and clearing wait for every search to finish. |
 | LMR table in `search.cpp` | Initialized once and read-only during search |
 
-The recursive search, quiescence, PV extraction, root PVS and iterative deepening are methods of `SearchWorker`. The UCI worker calls `find_best_move()` to start the search.
+The UCI worker calls `find_best_move()` to prepare the root position and select a move. If the position needs a search, `iterative_deepening()` increases the depth and calls `search_root()` once per aspiration window. Each root move leads to `search_node()`, which recurses until it reaches [quiescence](#quiescence-search).
 
 ```cpp
 SearchResult find_best_move(Board &board, int maxDepth = MAX_SEARCH_DEPTH,
@@ -658,9 +739,9 @@ SearchResult find_best_move(Board &board, int maxDepth = MAX_SEARCH_DEPTH,
 
 `MAX_SEARCH_DEPTH` (64) is the default iteration limit and the largest accepted `go depth` value. At 200 plies from the root or with two or fewer undo slots left, recursive search checks for terminal positions before falling back to static evaluation.
 
-The worker follows this sequence.
+At the root, the worker checks for early exits before starting iterative deepening.
 
-1. If the root has no legal moves, the worker returns no move (`bestmove 0000`) and scores checkmate or stalemate.
+1. If the root has no legal moves, return `bestmove 0000` and score checkmate or stalemate.
 2. On threefold repetition, a halfmove clock of at least 100, or [insufficient material](#repetition-and-draw-detection), return the first legal move and a draw score.
 3. Probe the root tablebase through Fathom and return the move on a hit.
 4. Probe the opening book and return the book move if it appears in the legal move list.
@@ -682,36 +763,40 @@ The main worker requests helper cancellation when its search ends and waits for 
 
 UCI depth, score and PV describe the main worker. Node counts and NPS include helper work. Helpers publish counts every 2,048 nodes and on completion, so live totals can lag by up to 2,047 nodes per active helper.
 
-### Negamax Search
+### Recursive Alpha-Beta
 
 ```cpp
-int negamax(Board &board, int depth, int alpha, int beta);
+int search_node(Board &board, int depth, int alpha, int beta, bool allowNullMove = true);
 ```
 
-`negamax()` calls `search_node()` with null moves enabled. Each regular search node follows this sequence.
+`search_node()` uses negamax with principal variation search. Null move pruning is allowed by default. The immediate child of a null move and the verification search in [ProbCut](#probcut) disable it for one node.
+
+Each regular search node follows this sequence.
 
 1. `depth <= 0` goes straight to quiescence.
 2. Insufficient material, repetition and 50-move draw checks.
 3. At the board history or search ply limit, resolve mate and stalemate before using static evaluation.
 4. Mate distance pruning.
-5. Look up the TT entry and reuse a valid cached WDL score.
+5. Compute the raw static evaluation outside check while the prefetched TT bucket loads. Look up the TT entry and reuse a valid cached WDL score.
 6. Probe Syzygy when eligible, then consider ordinary TT cutoffs if no WDL result is available.
-7. Static evaluation, [pawn correction](#pawn-correction-history) and the improving flag, all skipped in check.
-8. Reverse futility pruning, null move pruning, ProbCut, internal iterative reduction.
+7. Apply [correction history](#correction-history) and determine the improving flag outside check.
+8. Razoring, reverse futility pruning, null move pruning, ProbCut, internal iterative reduction.
 9. Move generation, ordering and the move loop.
-10. Update pawn correction history when applicable and store the result in the transposition table.
+10. Update correction history when applicable and store the result in the transposition table.
 
 A **PV node** has a window wider than one point. Regular search still uses the TT move for ordering at a PV node, but skips ordinary TT score cutoffs. The search is fail-soft, so the returned score can fall outside the window.
 
 When the search can reach halfmove 99 (`halfmove + depth >= 99`), the [50-move safeguards](#repetition-and-draw-detection) take precedence over the usual pruning and reduction rules below.
 
-The **improving** flag compares the corrected evaluation with the same side's evaluation two plies earlier. It stays false if either evaluation is unavailable. An improving position gets a higher late move pruning threshold and avoids one extra ply of late move reduction.
+The **improving** flag compares the corrected evaluation with the same side's evaluation two plies earlier. If that score is unavailable, search looks back four plies instead. The flag stays false in check or without a previous score. An improving position gets a smaller reverse futility margin, a higher late move pruning threshold and one less ply of late move reduction below the root.
 
-### Pawn Correction History
+### Correction History
 
-Suppose a position evaluates to +30 cp and a depth-7 search returns an exact score of +78 cp with a quiet best move. The difference is +48 cp. Starting from zero, the correction becomes `48 * 8 / 128 = 3` cp. If the same side later reaches a position with the same pawns and a raw evaluation of +40 cp, search uses +43 cp, assuming no intervening updates.
+Each worker keeps three correction tables. One uses both sides’ pawn placement. The other two track the squares occupied by White’s and Black’s non-pawn pieces separately, including kings. These two tables ignore piece type. All three distinguish the side to move and use 16,384 signed 16-bit entries per side, for a total of 192 KiB per worker. Different positions can share an entry through a hash collision.
 
-Each worker keeps 16,384 signed 16-bit entries per side (64 KiB total). The index uses the side to move and a hash of the white and black pawn bitboards. After a quiet knight move, the pawn hash stays the same and the lookup switches to the other side’s table. Capturing a pawn changes the pawn structure. Different pawn structures can also share an entry through a hash collision.
+The pawn correction has half the weight. Each side’s piece correction has a quarter. The evaluator keeps fractions of a centipawn until the three terms are combined.
+
+For example, a depth-7 search that scores a quiet move 64 cp above the raw evaluation adds `64 * 8 / 128 = 4` cp to each initially empty entry. With the same side to move, the same pawns and both sides’ knights on different squares, only the pawn entry matches. The correction is then 2 cp, assuming no intervening updates or collisions.
 
 Main search uses the corrected score for pruning and the improving flag. Quiescence uses it for stand pat. Only main search updates the table.
 
@@ -744,7 +829,7 @@ When the side to move is **in check**, the engine skips stand-pat and generates 
 
 At halfmove 99, quiescence searches all legal moves without stand-pat, SEE pruning or delta pruning. A reversible move can draw or deliver mate. A pawn move or capture resets the clock and allows normal search to continue.
 
-Outside check and below halfmove 99, the engine checks for stalemate before using stand-pat. If a pawn push or king move proves the position has a legal move, it skips full move generation. Otherwise it checks the full legal move list.
+Outside check and below halfmove 99, the engine computes stand-pat while the TT bucket loads. It discards the score on a TT or tablebase cutoff and checks for stalemate before using it. If a pawn push or king move proves the position has a legal move, it skips full move generation. Otherwise it checks the full legal move list.
 
 ### Transposition Table
 
@@ -752,7 +837,19 @@ Outside check and below halfmove 99, the engine checks for stalemate before usin
 
 For example, clocks 2 and 4 share an entry at depth 10. Clocks 80 and 81 have separate keys. At clock 79 a depth-20 search uses the clock, while a depth-19 search uses the shared key. The threshold is a trade-off between reuse and clock sensitivity. Extensions can still reach beyond the nominal depth.
 
+Before making a regular move, search predicts the child's TT bucket from the parent Zobrist key, side to move, moving piece and any capture on the destination. This lets the CPU start fetching the bucket while the board is updated. Quiescence tests captures subject to SEE or delta pruning with [`gives_check()`](#check-detection) first. Only moves that survive pruning trigger a prefetch and a board update.
+
+For a null move, search makes the move first, then prefetches the bucket using the updated `board.zobrist`.
+
+Castling rights, en passant, promotions, rook displacement during castling and the halfmove clock can make the prediction miss. The hint never supplies a search key. Probes and stores still use the full `TT::key` calculation.
+
 Each entry remains 16 bytes. A 512 MiB table holds 33,554,432 entries.
+
+On Linux, the engine requests transparent huge pages with `MADV_HUGEPAGE` on a 2 MiB-aligned allocation before initializing the entries. This can reduce address translation overhead for random probes. The kernel may use ordinary pages, and the engine falls back to ordinary allocation if alignment fails.
+
+On Windows, the engine checks the system large-page size and tries `VirtualAlloc` with `MEM_LARGE_PAGES` when the table size is an exact multiple. If the account has the **Lock pages in memory** right, the engine temporarily enables it for the allocation and restores the previous token state. If large pages are unavailable, the engine retries with ordinary pages. No system settings are changed.
+
+Other platforms use the default vector allocator. Page size does not affect bucket indexing, replacement or locking.
 
 `TT::Table` indexes two-entry buckets by this key. `probe()` copies a hit into a caller-owned `TTEntry`. The copy stays valid if a subsequent store replaces the bucket.
 
@@ -779,7 +876,7 @@ The main worker advances the generation once per iterative search before launchi
 
 For a new key, the table fills an empty slot first. When both slots are occupied it evicts the entry with the lower `depth - 4 * age` score, choosing slot 1 on a tie. Age counts generations since the last access modulo 64.
 
-`TT::Table::resize()` allocates a replacement before discarding the old table. `TT::Table::clear()` keeps the allocation and resets its entries. On `ucinewgame`, the main worker clears the shared table once.
+If the rounded size stays the same, `TT::Table::resize()` clears the existing allocation in place. Otherwise it allocates the replacement before discarding the old table. `TT::Table::clear()` keeps the allocation and resets its entries. On `ucinewgame`, the main worker clears the shared table once.
 
 #### Uses
 
@@ -821,7 +918,9 @@ Each worker owns an `Ordering::History`. Quiet history uses the side to move, or
 
 The quiet move score adds the quiet history value, the continuation values from one and two plies back and half the value from four plies back. Lookups stop at null moves.
 
-On a quiet beta cutoff, `record_cutoff()` updates both histories. The cutoff move receives a bonus of `min(depth * depth, 1600)`. Up to 64 earlier quiet moves receive the corresponding penalty. The update subtracts `entry * abs(bonus) / 16384` from the signed bonus to keep each entry bounded.
+Below the root, search also compares consecutive corrected evaluations after a quiet move. Both positions must have an evaluation and neither side can be in check. The previous mover’s gain is `-currentEval - previousEval`. Four times that gain, clamped to ±200, updates only the quiet history entry. Null moves are excluded.
+
+On a quiet beta cutoff, `record_cutoff()` updates both histories. The cutoff move receives a bonus of `min(24 * depth², 1600)`. Up to 64 earlier quiet moves receive the corresponding penalty. A quiet TT move that causes a beta cutoff also earns the bonus and enters the killer list. In that case there are no earlier moves to penalize. The update subtracts `entry * abs(bonus) / 16384` from the signed bonus to keep each entry bounded.
 
 | Worker data | At the start of a search | On `ucinewgame` |
 | --- | --- | --- |
@@ -829,13 +928,13 @@ On a quiet beta cutoff, `record_cutoff()` updates both histories. The cutoff mov
 | Quiet history | Halve each entry | Clear |
 | Capture history | Halve each entry | Clear |
 | Continuation history | Keep | Clear |
-| [Pawn correction history](#pawn-correction-history) | Keep | Clear |
+| [Correction history](#correction-history) | Keep | Clear |
 
 ### Capture History
 
 Each worker keeps a 9 KiB table of signed 16-bit scores indexed by the moving piece (including color), destination square and captured piece type. Two white knights capturing a pawn on e5 share an entry regardless of where they started.
 
-When a capture causes a beta cutoff in the main move loop, it receives the same depth-based bonus as a quiet cutoff. Up to 32 earlier captures searched at that node receive the corresponding penalty. En passant counts as a pawn capture. Promotions and pruned moves are excluded.
+When a capture causes a beta cutoff in the main move loop, it receives a bonus of `min(depth², 1600)`. Up to 32 earlier captures searched at that node receive the corresponding penalty. En passant counts as a pawn capture. Promotions and pruned moves are excluded.
 
 The picker adds `history / 8` to the ordering score. The root and quiescence use the table without updating it. Capture history never moves a losing capture into the nonnegative SEE group.
 
@@ -843,9 +942,13 @@ The picker adds `history / 8` to the ordering score. The root and quiescence use
 
 Each ply stores up to two quiet moves that caused beta cutoffs. Captures and promotions are excluded. Search prioritizes these moves at other nodes on the same ply and clears the slots at the start of the next search.
 
+### Razoring
+
+At non-PV nodes outside check through depth 3, search tries quiescence if `staticEval + 250 * depth <= alpha` and alpha is outside the mate and tablebase ranges. If quiescence still scores at or below alpha but above the tablebase loss range, search returns that score. Otherwise it continues at the original depth.
+
 ### Reverse Futility Pruning
 
-At non-PV nodes outside check, search can return early at depth 6 or less when `abs(beta) < Eval::TB_BOUND`. If `staticEval - 100 * depth >= beta`, search checks for stalemate. It returns zero for stalemate and `staticEval - 100 * depth` otherwise.
+At non-PV nodes outside check, search can return early through depth 8 when `abs(beta) < Eval::TB_BOUND`. The margin is 80 cp per ply, reduced by 80 cp if the position is improving. If `staticEval - margin >= beta`, search checks for stalemate. It returns zero for stalemate and the midpoint between the static evaluation and beta otherwise.
 
 ### Null Move Pruning
 
@@ -869,6 +972,8 @@ At depth 6 or higher, search reduces depth by one ply if the side to move is out
 
 At depths 1 through 3, a non-PV node can skip a capture when its SEE gain is strictly below `-100 * depth` cp. The thresholds are −100, −200 and −300 cp respectively. A capture exactly at the threshold is searched. The search compares the original score, before capture history, against the threshold with the same MVV-LVA tie-break.
 
+Through depth 6, a non-PV node can also skip a quiet move if its SEE falls below `-65 * depth` cp. Search tests this before making the move and keeps both killers.
+
 The root, first move, hash move, promotions, check evasions and moves that give check are exempt. Alpha must lie outside the mate and tablebase score ranges, and a previous move must have scored above the tablebase loss range. Quiescence uses its own zero threshold.
 
 ### Late Move Pruning, History Pruning and Futility Pruning
@@ -876,24 +981,42 @@ The root, first move, hash move, promotions, check evasions and moves that give 
 All three apply only to quiet, non-checking moves after the first move, at non-PV nodes outside check. They require a best score above the tablebase loss range. History and futility pruning also require alpha outside the decisive score ranges.
 
 - **Late move pruning** at depth 6 or less skips quiet moves beyond `3 + depth²` (half that when not improving).
-- **History pruning** at depth 3 or less skips non-killer quiet moves with a combined history score below `-4096 * depth`.
+- **History pruning** at depth 3 or less skips non-killer quiet moves with a combined history score below `-4096 * depth`. At depth 2 or less, negative continuation scores for both the previous move and the move two plies back also suffice.
 - **Futility pruning** at depth 3 or less skips quiet moves when `eval + 120 + 90 * depth <= alpha`.
 
-Once late move or futility pruning rules out all remaining non-checking quiet moves, the picker generates only quiet checks or filters the unsearched part of the quiet list. It accounts for direct and discovered checks, including checks from castling. Deferred losing captures and underpromotions remain available. History pruning still considers individual moves.
+Once late move or futility pruning rules out all remaining non-checking quiet moves, the picker generates only quiet checks or filters the unsearched part of the quiet list. It accounts for direct and discovered checks, including checks from castling. Deferred losing captures and underpromotions remain available.
+
+For individual non-killer quiet moves, search uses `depth - reduction` for the history and futility tests. For example, a depth-6 move reduced by three plies is tested against the depth-3 margins. Failing either test skips only that move.
 
 ### Late Move Reductions (LMR)
 
-At depth 3 or higher, search can reduce quiet moves that do not give check. Reductions begin with the fourth move at non-PV nodes and the fifth at PV nodes. These are zero-based indices 3 and 4 in the move loop.
+Below the root at depth 3 or higher, search can reduce quiet moves that do not give check. Reductions begin with the third move at non-PV nodes and the fourth at PV nodes.
 
-The base reduction comes from a logarithmic table of depth and move number. PV nodes and killer moves each reduce it by one ply. A non-improving position adds one ply. The combined history score can adjust the reduction by up to two plies in either direction. It never reduces the search below depth 1.
+The base reduction comes from a logarithmic table of depth and move number. PV nodes and killer moves each reduce it by one ply. Outside check, a non-improving position adds one ply. Each 6144 points of combined history removes one ply for good history or adds one for bad history, up to two plies either way. A non-killer with history below −2048 gets one additional ply of reduction at non-PV nodes outside check. At least one ply remains for the child.
 
-If a reduced search beats alpha, the engine repeats the null-window search at full depth. Independently, PVS uses a full-window re-search when the full-depth score falls strictly between alpha and beta. This can happen even without a reduction.
+At the root, reductions start with the fifth move at depth 4 or higher. Only quiet moves that do not give check qualify. The root uses the table value minus one ply, without the history, killer or improving adjustments. At least one ply remains for the child.
+
+At non-PV nodes outside check, a losing capture that survives SEE pruning can get up to two plies of reduction from the third move onward at depth 3 or higher. Checks and promotions are exempt. The picker already has the sign of the exchange.
+
+If a reduced search beats alpha, the engine repeats the null-window search at full depth. Below the root, this verification gets one extra ply if the reduced score beats alpha by more than 60 cp and the parent is closer to the root than the current iteration depth. If the verified score falls strictly between alpha and beta, PVS searches again with a full window at the original unreduced depth.
+
+### Pawn Push Extensions
+
+At PV nodes below the root with at most four plies left, a quiet pawn push to the seventh rank gets an extra ply if its SEE is nonnegative. This gives the opponent a chance to stop promotion before quiescence. The extension stops at twice the current iteration depth from the root and is disabled near the 50-move limit.
 
 ### Singular Extensions
 
-Below the root, at depth 8 or higher, the first legal hash move can earn one extra ply. Its TT entry must supply an exact score or lower bound from at least `depth - 3`. The test excludes tablebase entries and scores near the decisive range. Extensions stop once the parent reaches twice the current iteration depth from the root.
+Below the root, at depth 6 or higher, the first legal hash move can earn an extension. Its TT entry must supply an exact score or lower bound from at least `depth - 3`. The test excludes tablebase entries and scores near the decisive range. Extensions stop once the parent reaches twice the current iteration depth from the root.
 
-Search tests the alternatives at half depth with a null window around `ttScore - 2 * depth`. Any alternative reaching that threshold rules out the extension. The restricted position bypasses TT cutoffs and stores, while its children use normal search. Giving check alone earns no extension.
+Search tests alternatives at `(depth - 1) / 2` with a null window around `ttScore - 2 * depth`. The restricted position bypasses TT cutoffs and stores, while its children use normal search. Late quiet alternatives can be reduced. Any that reach the threshold are verified at the original verification depth.
+
+If all alternatives fall short, the hash move gets an extra ply. Outside the PV and away from the 50-move limit, search also uses the size of the gap.
+
+- If all alternatives miss by more than 32 cp, extend by two plies while the parent is inside the current iteration depth and the remaining depth is below the maximum.
+- If another move reaches the threshold and the threshold reaches beta, return the threshold (multi-cut). This requires beta outside the decisive score ranges.
+- Otherwise, if another move reaches the threshold and the hash score reaches beta, reduce the hash move by one ply.
+
+At depths 2 through 5, a checking hash move with nonnegative SEE can earn one ply instead. This extension respects the same distance limit, skips positions near the 50-move draw and does not stack with a pawn push extension.
 
 ### Aspiration Windows
 
@@ -912,7 +1035,7 @@ During search, a branch scores as drawn under any of these conditions.
 - a position from before the root occurs for the third time (threefold repetition)
 - the 50-move rule is reached (a checkmate delivered on that move still counts)
 
-When `halfmove + depth >= 99`, regular search skips reverse futility, null move pruning, ProbCut, internal iterative reduction, quiet and SEE pruning, and late move reductions. Quiescence can reach the draw threshold from halfmove 99. Search also skips pawn correction updates in this range because the result can depend on the clock. Normal rules resume after a clock reset.
+When `halfmove + depth >= 99`, regular search skips razoring, reverse futility, null move pruning, ProbCut, internal iterative reduction, quiet and SEE pruning, and late move reductions. Quiescence can reach the draw threshold from halfmove 99. Search also skips correction updates in this range because the result can depend on the clock. Normal rules resume after a clock reset.
 
 The repetition scan only looks back as far as the halfmove clock allows, stays inside the stored history, and does not cross null moves.
 
@@ -943,7 +1066,7 @@ SearchResult search_root(Board &board, const MoveGen::MoveList &rootMoves,
 
 The engine generates legal root moves once and uses them to [adjust the time budget](#position-complexity-adjustment). Each pass copies the list because move ordering changes it in place. The previous best move goes first when available. Otherwise the worker tries the TT move. The root loop does not store its result in the TT.
 
-The first move gets the full search window. Later moves get a null window first. If a score falls strictly between alpha and beta, the worker searches that move again with the full window.
+The first move gets the full search window. Later moves get a null window first. A [reduced root move](#late-move-reductions-lmr) that beats alpha gets another null-window search at full depth. If the full-depth score falls strictly between alpha and beta, the worker searches that move again with the full window.
 
 When a pass is interrupted, the worker chooses the first available result in this order.
 
@@ -1005,7 +1128,7 @@ In clock-based play, the complexity-adjusted allocation is the nominal budget.
 - **Soft deadline.** Search starts with the nominal budget. From depth 2 onward, changes in the best move, score swings and aspiration re-searches can raise it to 115%, 140% or 170%. Three stable iterations reduce it to 75%. It never exceeds the hard deadline.
 - **Hard deadline.** Search allows up to three times the nominal budget. The usual ceiling is a quarter of the remaining clock, but the ceiling never reduces the nominal budget. Search polls the clock every 2,048 nodes and between iterations, so a small overrun is possible.
 
-For `go movetime`, both deadlines equal the requested time minus 5 ms when the request exceeds 10 ms. Shorter requests use the full amount. Search skips complexity and stability adjustments in this mode.
+For `go movetime`, both deadlines equal the requested time minus 5 ms when the request exceeds 10 ms. Requests of 10 ms or less use the full amount. Search skips complexity and stability adjustments in this mode.
 
 ### Iteration Time Prediction
 
@@ -1025,35 +1148,21 @@ The engine ignores `ponderhit` unless it is pondering. On a valid `ponderhit`, s
 
 ## Development Roadmap
 
-These are proposed experiments. Search and evaluation changes will need separate strength tests.
+NNUE is the next step. [Šaherator v1.9.0](../README.md#playing-strength) is the fixed baseline for handcrafted evaluation (HCE). HCE will remain available in every build.
 
-### Search efficiency
+### Train the first network
 
-- Prefetch transposition table buckets.
-- Try staged move generation in quiescence.
-- Update material and piece-square scores incrementally.
-- Cache pawn evaluation by pawn structure.
-- Extend quiet check detection to a general `gives_check()` helper.
+1. Prepare training data with the self-play extraction pipeline. Record the engine version, position, score perspective and game result. Split training and validation data by game and check for duplicate positions across sets.
+2. Train a small piece-square network. Compare a scalar C++ implementation against the training code on fixed positions before optimizing inference.
 
-### Search strength
+### Integrate NNUE into the engine
 
-- Test razoring at shallow depths.
-- Split quiet moves into groups by history score.
-- Tune aspiration windows and re-search margins.
-- Test extensions for recaptures and passed pawn pushes.
-- Tune pruning margins and late move reductions with SPRT.
+1. Add per-worker incremental accumulators. Compare them with a full refresh after moves and undos, including castling, promotions, en passant and null moves. Then test SIMD inference, king buckets and material-dependent output buckets.
+2. Add a UCI `Use NNUE` switch. With it off, HCE must work without a network file or accumulator updates. If the network cannot load, report the failure through `info string` and fall back to HCE.
+3. Switch evaluators only when workers are idle. Clear the transposition table and learned histories on a switch. Use the selected evaluator throughout main search, quiescence and depth-limit handling.
 
-### Evaluation
+### Test NNUE against v1.9.0
 
-- Evaluate backward pawns and refine other pawn structure terms.
-- Detect hanging pieces.
-- Improve king safety evaluation.
-- Build an NNUE training pipeline and integrate incremental inference.
-- Explore SIMD inference, king buckets and material-dependent output buckets.
-
-### Time management
-
-- Track clock usage across moves.
-- Improve tactical complexity estimates.
-- Account for the evaluation when allocating time.
-- Refine detection of root move instability.
+1. Run the regression suite in both modes and test switching in both directions.
+2. Benchmark NNUE evaluation before and after the transposition table probe in main search and quiescence.
+3. Compare NNUE against v1.9.0 at equal time, then retest pruning margins against the new score distribution.

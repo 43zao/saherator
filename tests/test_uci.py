@@ -28,6 +28,10 @@ async def check_engine(engine, release_version):
         if not condition:
             raise AssertionError("\n".join(output))
 
+    # =========================================
+    # UCI OPTIONS AND STARTUP
+    # =========================================
+
     send("uci")
     output = await until("uciok")
     for option in ("Hash", "Threads", "Ponder", "OwnBook", "BookFile", "SyzygyPath"):
@@ -37,7 +41,7 @@ async def check_engine(engine, release_version):
     min_hash = int(hash_option[hash_option.index("min") + 1])
     max_hash = int(hash_option[hash_option.index("max") + 1])
 
-    # Check the shipped book before changing any options or loading the test book.
+    # check the shipped book before changing any options
     if release_version is not None:
         require(f"id name Saherator {release_version}" in output, output)
         require("option name BookFile type string default <embedded>" in output, output)
@@ -50,15 +54,19 @@ async def check_engine(engine, release_version):
                 output[1].split()[1] in legal, ["Expected a legal embedded book move"] + output)
         print(f"Verified Saherator {release_version} and embedded opening book")
 
-    # Exercise the actual startup hash table before resizing it.
+    # check the default hash size before resizing
     send("setoption name OwnBook value false")
     send("position startpos moves f2f3 e7e5 g2g4")
     send("go depth 3")
     output = await until("bestmove ")
     require(output[-1] == "bestmove d8h4" and "score mate 1" in output[-2], output)
 
+    # =========================================
+    # ROOT DRAWS AND TABLEBASES
+    # =========================================
+
     tables = Path(__file__).resolve().parents[1] / "tablebases" / "syzygy-3-5"
-    # Empty entries must be ignored even when no tables are installed.
+    # ignore empty path entries even without tablebases
     send(f"setoption name SyzygyPath value {os.pathsep * 2}")
     await until("info string no Syzygy tablebases found")
     send("position fen 7k/8/5KQ1/8/8/8/8/8 w - - 150 76")
@@ -66,10 +74,10 @@ async def check_engine(engine, release_version):
     output = await until("bestmove ")
     require(output[-2] == "info depth 0 score cp 0" and output[-1] != "bestmove 0000", output)
 
-    # White wins unless Qg1 repeats. Black can save a loss by repeating with Kg8.
+    # Qg1 returns to the starting position for the second or third time
     winning = "position fen 7k/8/8/8/8/8/8/K5Q1 b - - 1 1 moves h8h7 g1b1 h7h8"
     repeated = winning + " b1g1 h8h7 g1b1 h7h8"
-    # Qg1 itself is only the second occurrence, but ...Kh7 would be the third.
+    # Qg1 gives the second occurrence, ...Kh7 the third of the starting position
     cycle = "g1b1 h7h8 b1g1 h8h7 g1b1 h7h8"
     reply_draw = "position fen 8/7k/8/8/8/8/8/K5Q1 w - - 0 1 moves " + cycle
     if all((tables / name).is_file() for name in ("KQvK.rtbw", "KQvK.rtbz")):
@@ -78,27 +86,33 @@ async def check_engine(engine, release_version):
         send(repeated)
         send("go depth 3")
         output = await until("bestmove ")
-        # Qb7 and Qg1 are the two shortest wins by DTZ. Only Qb7 avoids repetition.
+        # of the two shortest wins by DTZ only Qb7 avoids repetition
         require(output[-2:] == ["info depth 0 score cp 27993", "bestmove b1b7"], output)
         send(reply_draw)
         send("go depth 3")
         output = await until("bestmove ")
         require(output[-2:] == ["info depth 0 score cp 27994", "bestmove b1b7"], output)
-        # Black cannot count on White voluntarily repeating after ...Kg8.
+        # after ...Kg8 White can still avoid the draw
         send("position fen 6k1/1Q6/8/8/8/8/8/K7 b - - 0 1 moves g8h8 b7b1 h8g8 b1b7 g8h8 b7b1")
         send("go depth 3")
         output = await until("bestmove ")
         require(output[-2] == "info depth 0 score cp -27994", output)
+        # this time ...Kg8 itself draws
         send("position fen 6k1/8/8/8/8/8/8/KQ6 w - - 1 2 moves b1b7 g8h8 b7b1 h8g8 b1b7 g8h8 b7b1")
         send("go depth 3")
         output = await until("bestmove ")
         require(output[-2:] == ["info depth 0 score cp 0", "bestmove h8g8"], output)
         send("setoption name SyzygyPath value <empty>")
 
-    # The same book move is usable on the second occurrence but draws on the third.
+    # =========================================
+    # OPENING BOOKS
+    # =========================================
+
+    # allow the second occurrence but skip the third
     with tempfile.TemporaryDirectory() as directory:
         book = Path(directory) / "repetition.bin"
         key = 0x8FCE3778A1CA9957  # White Ka1, Qb1 vs Kh8, White to move
+        # give Qg1 the maximum weight to check that we filter draws before picking a move
         qg1 = struct.pack(">QHHI", key, (1 << 6) | 6, 65535, 0)
         qf5 = struct.pack(">QHHI", key, (1 << 6) | 37, 1, 0)
         book.write_bytes(qg1)
@@ -125,7 +139,7 @@ async def check_engine(engine, release_version):
             send("go depth 1")
             output = await until("bestmove ")
             require(output[-2].startswith("info depth 0 ") and output[-1] == "bestmove b1f5", output)
-        # One free undo slot at the root. The capture resets the reversible history.
+        # ...Kxh7 resets the clock, the following 6 plies leave one free undo slot
         send("position fen 8/7N/7k/8/8/8/8/K5Q1 b - - 0 1 moves " +
              "h6h5 a1a2 h5h6 a2a1 " * 254 + "h6h7 " + cycle)
         send("go depth 1")
@@ -135,7 +149,7 @@ async def check_engine(engine, release_version):
         send("go depth 1")
         output = await until("bestmove ")
         require(output[-2].startswith("info depth 1 score cp 0 "), output)
-        # Checkmate on the 100th halfmove must remain eligible for the book.
+        # mate on the 100th halfmove still takes precedence
         send("position fen 7k/8/5KQ1/8/8/8/8/8 w - - 99 51")
         send("go depth 1")
         output = await until("bestmove ")
@@ -146,7 +160,38 @@ async def check_engine(engine, release_version):
         require(output[-2:] == ["info depth 0 score cp 0", "bestmove h8g7"], output)
         send("setoption name OwnBook value false")
 
-    # Castling rights prevent a root probe. Kxd1 resets the clock in the child.
+    # only the middle entry has a legal move and a positive weight
+    # a failed reload should discard the old book
+    with tempfile.TemporaryDirectory() as directory:
+        book = Path(directory) / "reload.bin"
+        key = 0x463B96181691FC9C
+        e4 = struct.pack(">QHHI", key, (12 << 6) | 28, 1, 0)
+        d4 = struct.pack(">QHHI", key, (11 << 6) | 27, 0, 0)
+        illegal = struct.pack(">QHHI", key, (12 << 6) | 36, 1, 0)
+        first = bytes(16)
+        last = bytes([255]) * 16
+        send("position startpos")
+        send("setoption name OwnBook value true")
+        for invalid in (b"", e4[:-1], e4 + first):
+            book.write_bytes(first + d4 + e4 + illegal + last)
+            send(f'setoption name BookFile value "{book}"')
+            send("go depth 1")
+            output = await until("bestmove ")
+            require(output[-2].startswith("info depth 0 ") and output[-1] == "bestmove e2e4", output)
+
+            book.write_bytes(invalid)
+            send(f'setoption name BookFile value "{book}"')
+            send("go depth 1")
+            output = await until("bestmove ")
+            require(output[0].startswith("info string could not load opening book") and
+                    output[-2].startswith("info depth 1 "), output)
+        send("setoption name OwnBook value false")
+
+    # =========================================
+    # TABLEBASE PROBES AFTER CAPTURES
+    # =========================================
+
+    # castling rights prevent a root probe, Kxd1 resets the clock for the WDL probe
     if (tables / "KRvK.rtbw").is_file():
         async def ending_score(last_rank, first_rank):
             send(f"position fen {last_rank}/8/8/8/8/8/8/{first_rank} w K - 0 1")
@@ -174,7 +219,11 @@ async def check_engine(engine, release_version):
     else:
         print("SKIP Syzygy path changes (KRvK.rtbw unavailable)")
 
-    # With Kf6 against Kh8, every queen placement in a1-f6 except f6 mates in two.
+    # =========================================
+    # MATE SCORES AND PONDERING
+    # =========================================
+
+    # mate in 2 with Kf6 vs Kh8 and the queen anywhere in the a1-f6 rectangle except f6
     send("setoption name SyzygyPath value <empty>")
     for rank in range(6):
         placements = ("Q4K2", "1Q3K2", "2Q2K2", "3Q1K2", "4QK2") if rank == 5 else (
@@ -189,7 +238,7 @@ async def check_engine(engine, release_version):
             output = await until("bestmove ")
             require(output[-2].startswith("info depth 3 score mate 2 "), [fen] + output)
 
-    # Ponderhit restarts the budget, but UCI time and nodes stay cumulative.
+    # ponderhit restarts the clock but UCI time and nodes include pondering
     send("ucinewgame")
     send("position startpos")
     send("go ponder depth 13")
@@ -207,7 +256,7 @@ async def check_engine(engine, release_version):
                 nps == nodes * 1000 // elapsed, [" ".join(before)] + output)
         before = fields
 
-    # Check mate scores beyond ply 1000 and with just one undo slot left.
+    # check mate scores past ply 1000 and with one free undo slot
     for cycles in (250, 255):
         moves = "g1f3 g8f6 f3g1 f6g8 " * cycles + "f2f3 e7e5 g2g4"
         send("position startpos moves " + moves)
@@ -227,7 +276,11 @@ async def check_engine(engine, release_version):
     require(output[-1] == "bestmove 0000" and "score mate 0" in output[-2], output)
     send("position startpos moves f2f3 e7e5 g2g4")
 
-    # Invalid commands must leave the last complete position intact.
+    # =========================================
+    # COMMAND VALIDATION
+    # =========================================
+
+    # invalid input should leave the previous position intact
     send("d")
     previous = (await until("FEN: "))[-1]
     for command in ("position", "position other", "position startpos e2e4",
@@ -250,7 +303,7 @@ async def check_engine(engine, release_version):
     output = await until("bestmove ")
     require(output[-1] != "bestmove 0000", output)
 
-    # A rejected command must not cancel the active search.
+    # a rejected command should leave the search running
     send("go ponder depth 1")
     await until("info depth 1 ")
     for params in ("depth", "depth 0", "depth 65", "depth 2x", "perft -1", "perft 1025",
@@ -273,7 +326,11 @@ async def check_engine(engine, release_version):
     send("ponderhit")
     await until("bestmove ")
 
-    # A depth limit or fixed movetime is sufficient without the moving side's clock.
+    # =========================================
+    # SEARCH LIMITS AND INTERRUPTION
+    # =========================================
+
+    # depth and movetime work without a clock for the side to move
     send("position startpos moves e2e4")
     send("go wtime 60000")
     output = await until("info string invalid clock")
@@ -283,7 +340,7 @@ async def check_engine(engine, release_version):
         output = await until("bestmove ")
         require(output[-1] != "bestmove 0000", output)
 
-    # Infinite mode ignores the supplied deadline and still waits for stop.
+    # go infinite waits for stop even with a deadline
     send("position startpos")
     send("go infinite movetime 1")
     search_lines = await until("info depth 1 ")
@@ -294,9 +351,19 @@ async def check_engine(engine, release_version):
     send("stop")
     search_lines.extend(output)
     search_lines.extend(await until("bestmove "))
-    # A stopped iteration may replace the last completed iteration's move.
+    # bestmove should match the last PV even after a partial iteration
     last_pv = next(line for line in reversed(search_lines) if " pv " in line)
     require(last_pv.split(" pv ")[1].split()[0] == search_lines[-1].split()[1], search_lines)
+
+    # =========================================
+    # HASH SIZE AND THREADS
+    # =========================================
+
+    # report the actual hash size after rounding down
+    send(f"setoption name Hash value {min_hash + 1}")
+    send("isready")
+    output = await until("readyok")
+    require(output == [f"info string Hash set to {min_hash} MB", "readyok"], output)
 
     send(f"setoption name Hash value {min_hash}")
     send("setoption name Threads value 2")
@@ -305,7 +372,11 @@ async def check_engine(engine, release_version):
     require(f"info string Hash set to {min_hash} MB" in output and
             "info string Threads set to 2" in output, output)
 
-    # The test command must preserve the game position and the selected book.
+    # =========================================
+    # SELF-TESTS AND ENGINE STATE
+    # =========================================
+
+    # test should preserve the position and the selected book
     with tempfile.TemporaryDirectory() as directory:
         book = Path(directory) / "test book.bin"
         book.write_bytes(struct.pack(">QHHI", 0x463B96181691FC9C, (12 << 6) | 28, 1, 0))
@@ -351,6 +422,10 @@ async def check_engine(engine, release_version):
         output = await until("bestmove ")
         require(output[-1] == "bestmove e2e4" and "info depth 0 " in output[-2], output)
 
+    # =========================================
+    # PERFT AND CANCELLATION
+    # =========================================
+
     send("setoption name OwnBook value false")
     for delay in (0, 0.05):
         send("go perft 9")
@@ -363,8 +438,15 @@ async def check_engine(engine, release_version):
         output = await until("info string perft interrupted")
         require(output == ["info string perft interrupted"], output)
 
-    # Stop as soon as the first completed root move reaches the pipe.
-    # A buffered divide would also deliver the totals before acknowledging stop.
+    # at depth 1 all statistics come from the root move itself
+    send("position fen 8/8/8/R2pP2k/8/8/8/4K3 w - d6 0 2")
+    send("go perft 1")
+    output = await until("Time: ")
+    require("e5d6: 1  (Captures: 1, E.p.: 1, Castles: 0, Promotions: 0, Checks: 1)" in output, output)
+    send("position startpos")
+
+    # stop after the first root move
+    # if divide buffered the output we would also get the totals
     send("go perft 6")
     first = await until("", timeout=15)
     require("(Captures:" in first[0], first)

@@ -4,10 +4,9 @@
 
 namespace Saherator::Search
 {
-    HelperPool::~HelperPool()
-    {
-        shutdown();
-    }
+    // =========================================
+    // POOL SHUTDOWN
+    // =========================================
 
     void HelperPool::shutdown()
     {
@@ -24,6 +23,40 @@ namespace Saherator::Search
         helpers.clear();
         generation = 0;
         exiting = false;
+    }
+
+    HelperPool::~HelperPool()
+    {
+        shutdown();
+    }
+
+    // =========================================
+    // HELPER THREADS
+    // =========================================
+
+    void HelperPool::run(Helper &helper)
+    {
+        U64 seen = 0;
+        std::unique_lock<std::mutex> lock(mutex);
+        for (;;)
+        {
+            // a helper can miss the wakeup if the search starts before it waits
+            work.wait(lock, [&] { return exiting || generation != seen; });
+            if (exiting) return;
+            seen = generation;
+            lock.unlock();
+
+            auto &worker = helper.worker;
+            Board board = position;
+            worker.reset_root(board);
+            worker.state.history.begin_search();
+            worker.iterative_deepening(board, rootMoves, maxDepth, nullptr);
+            worker.publishedNodes.store(worker.state.nodes, std::memory_order_relaxed);
+
+            lock.lock();
+            // the last helper wakes the main thread
+            if (--pending == 0) idle.notify_one();
+        }
     }
 
     void HelperPool::set_threads(int count)
@@ -54,6 +87,10 @@ namespace Saherator::Search
         for (auto &helper : helpers) helper->worker.state.clear_history();
     }
 
+    // =========================================
+    // SEARCH DISPATCH AND COMPLETION
+    // =========================================
+
     void HelperPool::start(const Board &board, const MoveGen::MoveList &moves, int depth)
     {
         {
@@ -75,6 +112,7 @@ namespace Saherator::Search
 
     void HelperPool::finish()
     {
+        // wait for all helpers before reusing the root position and move list
         control.stop();
         std::unique_lock<std::mutex> lock(mutex);
         idle.wait(lock, [this] { return pending == 0; });
@@ -88,29 +126,6 @@ namespace Saherator::Search
             total += helper->worker.publishedNodes.load(std::memory_order_relaxed);
         }
         return total;
-    }
-
-    void HelperPool::run(Helper &helper)
-    {
-        U64 seen = 0;
-        std::unique_lock<std::mutex> lock(mutex);
-        for (;;)
-        {
-            work.wait(lock, [&] { return exiting || generation != seen; });
-            if (exiting) return;
-            seen = generation;
-            lock.unlock();
-
-            auto &worker = helper.worker;
-            Board board = position;
-            worker.reset_root(board);
-            worker.state.history.begin_search();
-            worker.search_iterations(board, rootMoves, maxDepth, nullptr);
-            worker.publishedNodes.store(worker.state.nodes, std::memory_order_relaxed);
-
-            lock.lock();
-            if (--pending == 0) idle.notify_one();
-        }
     }
 
 } // namespace Saherator::Search

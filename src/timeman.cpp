@@ -5,7 +5,9 @@
 
 namespace Saherator::TimeMan
 {
-    // time management constants
+    // =========================================
+    // TIME ALLOCATION
+    // =========================================
 
     constexpr int MOVE_OVERHEAD_MS = 5;         // only applied to "go movetime"
     constexpr int HARD_TIME_MULTIPLIER = 3;     // hard limit = optimum * 3 (clock mode)
@@ -43,10 +45,7 @@ namespace Saherator::TimeMan
         // reserve an additional 2.5% of the clock for UCI overhead and timing variance
         const int proportionalReserve = remaining / 40;
 
-        return std::min(
-            MAX_TIME_RESERVE,
-            std::max(MIN_TIME_RESERVE,
-                     MIN_TIME_RESERVE + proportionalReserve));
+        return std::min(MAX_TIME_RESERVE, MIN_TIME_RESERVE + proportionalReserve);
     }
 
     static int get_remaining_time(const Board &board, const TimeControl &tc)
@@ -122,7 +121,7 @@ namespace Saherator::TimeMan
         int bonusPercent = 0;
         if (legalMoves > 24) bonusPercent += std::min(12, (legalMoves - 24) / 2);
 
-        // give more weight to captures and promotions; cap the total bonus at 25%
+        // give more weight to captures and promotions, up to 25% extra time
         bonusPercent += std::min(15, std::max(0, forcingMoves) * 3);
         bonusPercent = std::min(bonusPercent, 25);
 
@@ -131,34 +130,15 @@ namespace Saherator::TimeMan
         return static_cast<int>(std::min<S64>(adjusted, maximumSpend));
     }
 
+    // =========================================
+    // SOFT AND HARD DEADLINES
+    // =========================================
+
     static inline S64 current_time_ns()
     {
         return std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch()
         ).count();
-    }
-
-    void TimeManager::start(const Board &board, const MoveGen::MoveList &rootMoves)
-    {
-        stableIterations = 0;
-        lastIterationNs = 0;
-        smoothedGrowthFactor = 2.50;
-        install_budget(board, allocate_position_time(board, rootMoves));
-        searchStartNs = current_time_ns();
-        budgetStartNs.store(searchStartNs, std::memory_order_relaxed);
-    }
-
-    void TimeManager::ponderhit()
-    {
-        // restore the initial soft limit on ponderhit and restart the clock
-        if (clock_mode())
-            softTimeMs.store(optimumTimeMs.load(std::memory_order_relaxed), std::memory_order_relaxed);
-        budgetStartNs.store(current_time_ns(), std::memory_order_relaxed);
-    }
-
-    S64 TimeManager::elapsed_ms() const
-    {
-        return std::max<S64>(1, (current_time_ns() - searchStartNs) / 1000000);
     }
 
     void TimeManager::install_budget(const Board &board, int ms)
@@ -184,7 +164,7 @@ namespace Saherator::TimeMan
         // allow extra time for unstable searches in clock mode
         S64 hard = static_cast<S64>(ms) * HARD_TIME_MULTIPLIER;
         const int clockLimit = get_remaining_time(board, currentTC) / 4;
-        if (clockLimit > 0) hard = std::min<S64>(hard, std::max(ms, clockLimit));
+        hard = std::min<S64>(hard, std::max(ms, clockLimit));
         hard = std::min<S64>(hard, std::numeric_limits<int>::max());
 
         allocatedTimeMs.store(static_cast<int>(hard), std::memory_order_relaxed);
@@ -214,6 +194,10 @@ namespace Saherator::TimeMan
                          std::memory_order_relaxed);
     }
 
+    // =========================================
+    // ROOT BUDGET AND PONDERING
+    // =========================================
+
     // count captures and promotions in the existing root move list
     int TimeManager::allocate_position_time(const Board &board, const MoveGen::MoveList &rootMoves) const
     {
@@ -235,6 +219,33 @@ namespace Saherator::TimeMan
             rootMoves.count,
             forcingMoves);
     }
+
+    void TimeManager::start(const Board &board, const MoveGen::MoveList &rootMoves)
+    {
+        stableIterations = 0;
+        lastIterationNs = 0;
+        smoothedGrowthFactor = 2.50;
+        install_budget(board, allocate_position_time(board, rootMoves));
+        searchStartNs = current_time_ns();
+        budgetStartNs.store(searchStartNs, std::memory_order_relaxed);
+    }
+
+    void TimeManager::ponderhit()
+    {
+        // restart the clock on ponderhit but keep the ponder time for UCI output
+        if (clock_mode())
+            softTimeMs.store(optimumTimeMs.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        budgetStartNs.store(current_time_ns(), std::memory_order_relaxed);
+    }
+
+    S64 TimeManager::elapsed_ms() const
+    {
+        return std::max<S64>(1, (current_time_ns() - searchStartNs) / 1000000);
+    }
+
+    // =========================================
+    // STOP CONDITIONS
+    // =========================================
 
     bool TimeManager::hard_limit_reached() const
     {
@@ -276,6 +287,10 @@ namespace Saherator::TimeMan
                static_cast<double>(softLimitNs);
     }
 
+    // =========================================
+    // ITERATION TIMING
+    // =========================================
+
     void TimeManager::begin_iteration()
     {
         iterationStartNs = current_time_ns();
@@ -293,6 +308,7 @@ namespace Saherator::TimeMan
             const double observedGrowth =
                 static_cast<double>(currentIterationNs) /
                 static_cast<double>(lastIterationNs);
+            // limit the effect of a single unusually fast or slow iteration
             smoothedGrowthFactor = std::clamp(
                 smoothedGrowthFactor * 0.65 + observedGrowth * 0.35,
                 1.20,

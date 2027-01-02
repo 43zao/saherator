@@ -16,7 +16,7 @@ namespace Saherator::Ordering
     {
         std::memset(killers, 0, sizeof(killers));
 
-        // halve quiet and capture history between searches
+        // age quiet and capture history but keep continuation history intact
         for (auto &side : quiet)
             for (auto &from : side)
                 for (int &entry : from) entry /= 2;

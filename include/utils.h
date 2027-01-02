@@ -8,10 +8,14 @@
 #include <intrin.h>
 #endif
 
-// Contains utility structures, definitions and functions.
+// Shared types, board masks, move encoding and bitboard operations.
 
 namespace Saherator
 {
+    // =========================================
+    // TYPES AND INTEGER PARSING
+    // =========================================
+
     using U64 = std::uint64_t;
     using U32 = std::uint32_t;
     using U16 = std::uint16_t;
@@ -31,6 +35,10 @@ namespace Saherator
         const auto result = std::from_chars(token.data(), end, value);
         return result.ec == std::errc{} && result.ptr == end;
     }
+
+    // =========================================
+    // PIECES AND BOARD CONSTANTS
+    // =========================================
 
     enum Color : int
     {
@@ -72,7 +80,9 @@ namespace Saherator
     constexpr U8 CASTLE_BK = 4;
     constexpr U8 CASTLE_BQ = 8;
 
-    // flag bits
+    // =========================================
+    // MOVE ENCODING
+    // =========================================
 
     constexpr unsigned FLAGS_MASK = 0x1F;   // 5 bits
     constexpr unsigned PIECE_MASK = 0xF;    // 4 bits for piece index (0..11)
@@ -128,6 +138,10 @@ namespace Saherator
         }
         return result;
     }
+
+    // =========================================
+    // RANDOM NUMBERS AND BITBOARD OPERATIONS
+    // =========================================
 
     inline U64 rand64()
     {

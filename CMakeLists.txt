@@ -10,6 +10,17 @@ option(SAHERATOR_NATIVE_OPTIMIZATION
     ON
 )
 
+set(SAHERATOR_X86_TARGET "" CACHE STRING "Explicit x86-64 Release target (overrides native optimization)")
+set_property(CACHE SAHERATOR_X86_TARGET PROPERTY STRINGS "" x86-64 x86-64-v2 x86-64-v3)
+if(NOT SAHERATOR_X86_TARGET STREQUAL "")
+    if(NOT SAHERATOR_X86_TARGET MATCHES "^x86-64(-v[23])?$")
+        message(FATAL_ERROR "Unsupported x86-64 target: ${SAHERATOR_X86_TARGET}")
+    endif()
+    if(MSVC)
+        message(FATAL_ERROR "SAHERATOR_X86_TARGET requires GCC or Clang with -march support")
+    endif()
+endif()
+
 include_directories(include)
 
 file(GLOB SOURCES CONFIGURE_DEPENDS
@@ -18,6 +29,11 @@ file(GLOB SOURCES CONFIGURE_DEPENDS
 
 add_executable(Saherator ${SOURCES})
 target_sources(Saherator PRIVATE tests/tests.cpp)
+
+if(WIN32)
+    # Windows large page support for the TT
+    target_link_libraries(Saherator PRIVATE advapi32)
+endif()
 
 # Releases pass their tag explicitly. Local builds use the checkout at configure time.
 set(SAHERATOR_VERSION "" CACHE STRING "Version shown in the UCI engine name (default: Git description)")
@@ -59,10 +75,9 @@ target_include_directories(Saherator PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/fathom"
 )
 
-# Syzygy probing is opt-in for release builds. When enabled, the engine's
-# default UCI path points at this checkout's tablebase directory.
+# Fathom is always linked. SyzygyPath can be set at runtime in any build.
 option(SAHERATOR_ENABLE_SYZYGY
-    "Enable Syzygy tablebase probing"
+    "Use the project's Syzygy directory as the default UCI path"
     OFF
 )
 
@@ -100,23 +115,32 @@ if(SAHERATOR_EMBED_OPENING_BOOK)
         )
     endif()
 
-    file(READ "${SAHERATOR_OPENING_BOOK_FILE}" SAHERATOR_BOOK_HEX HEX)
+    # Converting the book to C++ takes several seconds. Keep the header and
+    # its timestamp when reconfiguring with the same book.
+    set(book_header "${CMAKE_CURRENT_BINARY_DIR}/embedded_book_data.h")
+    file(SHA256 "${SAHERATOR_OPENING_BOOK_FILE}" book_hash)
+    if(NOT EXISTS "${book_header}" OR NOT book_hash STREQUAL SAHERATOR_EMBEDDED_BOOK_HASH)
+        file(READ "${SAHERATOR_OPENING_BOOK_FILE}" SAHERATOR_BOOK_HEX HEX)
 
-    string(REGEX REPLACE
-        "([0-9A-Fa-f][0-9A-Fa-f])"
-        "0x\\1,"
-        SAHERATOR_BOOK_BYTES
-        "${SAHERATOR_BOOK_HEX}"
-    )
+        string(REGEX REPLACE
+            "([0-9A-Fa-f][0-9A-Fa-f])"
+            "0x\\1,"
+            SAHERATOR_BOOK_BYTES
+            "${SAHERATOR_BOOK_HEX}"
+        )
 
-    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/embedded_book_data.h"
-        "#pragma once\n"
-        "#include <cstddef>\n"
-        "namespace EmbeddedBookData {\n"
-        "inline constexpr unsigned char bytes[] = {${SAHERATOR_BOOK_BYTES}};\n"
-        "inline constexpr std::size_t size = sizeof(bytes);\n"
-        "}\n"
-    )
+        file(WRITE "${book_header}.tmp"
+            "#pragma once\n"
+            "#include <cstddef>\n"
+            "namespace EmbeddedBookData {\n"
+            "inline constexpr unsigned char bytes[] = {${SAHERATOR_BOOK_BYTES}};\n"
+            "inline constexpr std::size_t size = sizeof(bytes);\n"
+            "}\n"
+        )
+
+        file(RENAME "${book_header}.tmp" "${book_header}")
+        set(SAHERATOR_EMBEDDED_BOOK_HASH "${book_hash}" CACHE INTERNAL "Embedded Polyglot book digest")
+    endif()
 
     target_include_directories(Saherator PRIVATE
         "${CMAKE_CURRENT_BINARY_DIR}"
@@ -134,45 +158,29 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 if(MSVC)
-
     target_compile_options(Saherator PRIVATE
         /W4
-    )
-
-    # Release optimizations
-    target_compile_options(Saherator PRIVATE
         $<$<CONFIG:Release>:/O2>
     )
-
 else()
-
-    # Common flags
     target_compile_options(Saherator PRIVATE
         -Wall
         -Wextra
-    )
-
-    # Default optimization level
-    target_compile_options(Saherator PRIVATE
         $<$<CONFIG:Debug>:-O2>
-    )
-
-    # Strong release build
-    target_compile_options(Saherator PRIVATE
         $<$<CONFIG:Release>:-O3>
     )
 
-    # Native CPU optimizations and LTO (local builds)
-    if(SAHERATOR_NATIVE_OPTIMIZATION)
-
+    # use the same CPU target when compiling and linking with LTO
+    if(SAHERATOR_X86_TARGET OR SAHERATOR_NATIVE_OPTIMIZATION)
+        set(cpu_target native)
+        if(SAHERATOR_X86_TARGET)
+            set(cpu_target "${SAHERATOR_X86_TARGET}")
+        endif()
         target_compile_options(Saherator PRIVATE
-            $<$<CONFIG:Release>:-march=native -flto>
+            $<$<CONFIG:Release>:-march=${cpu_target} -flto>
         )
-
         target_link_options(Saherator PRIVATE
-            $<$<CONFIG:Release>:-flto>
+            $<$<CONFIG:Release>:-march=${cpu_target} -flto>
         )
-
     endif()
-
 endif()

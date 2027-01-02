@@ -2,33 +2,26 @@
 #include "movegen.h"
 #include "attacks.h"
 #include <chrono>
-#include <iostream>
 #include <sstream>
 
 namespace Saherator::Perft
 {
-    // classify the move after making it
-    static void classify_perft_move(const Board &board, Move mv, PerftStats &stats)
+    // =========================================
+    // NODE COUNTS AND MOVE STATISTICS
+    // =========================================
+
+    // the last ply needs move statistics, but no child position
+    static void count_leaf(Move move, PerftStats &stats)
     {
-        int flags = move_flags(mv);
-
-        if (flags & (MF_CAPTURE | MF_EP)) stats.captures++;
-
-        if (flags & MF_EP) stats.ep++;
-
-        if (flags & MF_CASTLE) stats.castles++;
-
-        if (flags & MF_PROMO) stats.promotions++;
-
-        // the opponent is now to move
-
-        Color movedSide = opposite(board.stm);
-        int oppKing = MoveGen::find_king_sq(board, board.stm);
-
-        if (MoveGen::square_attacked(board, oppKing, movedSide)) stats.checks++;
+        const int flags = move_flags(move);
+        ++stats.nodes;
+        stats.captures += (flags & MF_CAPTURE) != 0;
+        stats.ep += (flags & MF_EP) != 0;
+        stats.castles += (flags & MF_CASTLE) != 0;
+        stats.promotions += (flags & MF_PROMO) != 0;
     }
 
-    // check for stop once per internal node; undo moves before returning
+    // undo the current move even if a child was interrupted
     static bool count_nodes(Board &board, int depth, PerftStats &stats,
                             const std::atomic<bool> *stop)
     {
@@ -42,20 +35,19 @@ namespace Saherator::Perft
         MoveGen::MoveList moves;
         Attacks::generate_legal_fast(board, moves);
 
-        for (int i = 0; i < moves.count; i++)
+        if (depth == 1)
         {
-            const Move mv = moves.moves[i];
+            for (int i = 0; i < moves.count; ++i)
+                count_leaf(moves.moves[i], stats);
+            // count checks for the whole list using the same king rays
+            stats.checks += Attacks::count_checks(board, moves);
+            return true;
+        }
 
-            board.make_move(mv);
-
-            // only count move stats on the last ply
-            bool complete = true;
-            if (depth == 1)
-            {
-                classify_perft_move(board, mv, stats);
-                ++stats.nodes;
-            }
-            else complete = count_nodes(board, depth - 1, stats, stop);
+        for (int i = 0; i < moves.count; ++i)
+        {
+            board.make_move(moves.moves[i]);
+            const bool complete = count_nodes(board, depth - 1, stats, stop);
             board.unmake_move();
             if (!complete) return false;
         }
@@ -66,6 +58,10 @@ namespace Saherator::Perft
     {
         count_nodes(board, depth, stats, nullptr);
     }
+
+    // =========================================
+    // PERFT DIVIDE
+    // =========================================
 
     std::string perft_divide(Board &board, int depth, const std::atomic<bool> &stop,
                              const MoveHandler &reportMove)
@@ -87,18 +83,21 @@ namespace Saherator::Perft
         {
             const Move mv = moves.moves[i];
 
-            board.make_move(mv);
-
             PerftStats stats;
+            if (depth == 1)
+            {
+                count_leaf(mv, stats);
+                stats.checks = Attacks::gives_check(board, mv);
+            }
+            else
+            {
+                board.make_move(mv);
+                const bool complete = count_nodes(board, depth - 1, stats, &stop);
+                board.unmake_move();
+                if (!complete) return interrupted;
+            }
 
-            // at depth 1 the root moves are the last ply
-            if (depth == 1) classify_perft_move(board, mv, stats);
-
-            const bool complete = count_nodes(board, depth - 1, stats, &stop);
-
-            board.unmake_move();
-
-            if (!complete || stop.load(std::memory_order_relaxed)) return interrupted;
+            if (stop.load(std::memory_order_relaxed)) return interrupted;
             totalStats.add(stats);
 
             std::ostringstream out;
@@ -125,13 +124,6 @@ namespace Saherator::Perft
         out << "Time: " << elapsed << "s, Nodes/sec: "
             << (elapsed > 0.0 ? totalStats.nodes / elapsed : 0.0);
         return out.str();
-    }
-
-    void perft_divide(Board &board, int depth)
-    {
-        const std::atomic<bool> stop{false};
-        auto print = [](const std::string &line) { std::cout << line << std::endl; };
-        print(perft_divide(board, depth, stop, print));
     }
 
 } // namespace Saherator::Perft

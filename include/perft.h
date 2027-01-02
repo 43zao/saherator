@@ -36,7 +36,4 @@ namespace Saherator::Perft
     std::string perft_divide(Board &board, int depth, const std::atomic<bool> &stop,
                              const MoveHandler &reportMove);
 
-    // prints stats per root node
-    void perft_divide(Board &board, int depth);
-
 } // namespace Saherator::Perft

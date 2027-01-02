@@ -12,7 +12,9 @@
 
 namespace Saherator::Ordering
 {
-    // move ordering scores
+    // =========================================
+    // MOVE ORDERING SCORES
+    // =========================================
 
     constexpr int HASH_MOVE_SCORE = 2000000;
     constexpr int PROMOTION_SCORE = 1500000;
@@ -20,7 +22,7 @@ namespace Saherator::Ordering
     constexpr int FIRST_KILLER_SCORE = 800000;
     constexpr int SECOND_KILLER_SCORE = 799000;
     constexpr int LOSING_CAPTURE_SCORE = -50000;
-    // Leave room for a queen loss plus an enemy promotion on the recapture.
+    // even losing a queen to a promoting pawn should score above an underpromotion
     constexpr int UNDERPROMOTION_SCORE = -150000;
 
     // capture and history weights
@@ -29,7 +31,12 @@ namespace Saherator::Ordering
     constexpr int VICTIM_WEIGHT = 10;
     constexpr int CAPTURE_HISTORY_DIVISOR = 8;
     constexpr int HISTORY_LIMIT = 16384;
+    constexpr int QUIET_HISTORY_SCALE = 24;
     constexpr int HISTORY_MAX_BONUS = 1600;
+
+    // =========================================
+    // HISTORY TABLES
+    // =========================================
 
     // continuation history indexed by previous and current piece/destination
     // odd and even offsets reference moves by opposite colors
@@ -59,6 +66,10 @@ namespace Saherator::Ordering
         // heap storage keeps the per-worker table off the search thread's stack
         std::vector<S16> continuation = std::vector<S16>(PIECE_SQUARES * PIECE_SQUARES);
 
+    private:
+        S16 *row(Move move) { return continuation.data() + piece_square(move) * PIECE_SQUARES; }
+
+    public:
         Continuations context(const Board &board)
         {
             Continuations rows;
@@ -68,6 +79,8 @@ namespace Saherator::Ordering
             rows.one = row(stack[ply - 1].move);
             if (ply < 2 || !stack[ply - 2].move) return rows;
             rows.two = row(stack[ply - 2].move);
+
+            // don't cross a null move on the way back to the fourth ply
             if (ply >= 4 && stack[ply - 3].move && stack[ply - 4].move)
                 rows.four = row(stack[ply - 4].move);
             return rows;
@@ -90,14 +103,16 @@ namespace Saherator::Ordering
         {
             return quiet[side][move_from(move)][move_to(move)] + rows.score(move);
         }
-
-    private:
-        S16 *row(Move move) { return continuation.data() + piece_square(move) * PIECE_SQUARES; }
     };
+
+    // =========================================
+    // HISTORY UPDATES
+    // =========================================
 
     template<typename T>
     inline void update_history(T &entry, int bonus)
     {
+        // repeated bonuses taper off as the entry approaches the limit
         entry += bonus - entry * std::abs(bonus) / HISTORY_LIMIT;
     }
 
@@ -118,7 +133,7 @@ namespace Saherator::Ordering
             if (rows.two) update_history(rows.two[i], bonus);
             if (rows.four) update_history(rows.four[i], bonus);
         };
-        const int bonus = std::min(depth * depth, HISTORY_MAX_BONUS);
+        const int bonus = std::min(QUIET_HISTORY_SCALE * depth * depth, HISTORY_MAX_BONUS);
         update(move, bonus);
         for (int i = 0; i < count; ++i) update(tried[i], -bonus);
     }
@@ -135,6 +150,10 @@ namespace Saherator::Ordering
         for (int i = 0; i < count; ++i) update(tried[i], -bonus);
     }
 
+    // =========================================
+    // TACTICAL MOVE SCORING
+    // =========================================
+
     inline int capture_score(Move move, int gain)
     {
         // each centipawn outweighs the entire MVV-LVA tie-break range
@@ -149,7 +168,7 @@ namespace Saherator::Ordering
         return capture_score(move, SEE::value[move_captured(move) % 6]);
     }
 
-    // compare in ordering units so the identical MVV-LVA tie-break cancels;
+    // compare in ordering units so the MVV-LVA tie-break cancels out
     // only for ordinary non-hash captures scored by the full search
     inline bool below_see(Move move, int score, int threshold)
     {
@@ -188,6 +207,10 @@ namespace Saherator::Ordering
         return capture_score(move, gain);
     }
 
+    // =========================================
+    // STAGED MOVE GENERATION
+    // =========================================
+
     // regular search generates moves on demand, root and quiescence supply a list
     // restore the same position before requesting the next move
     struct StagedMoves
@@ -210,6 +233,10 @@ namespace Saherator::Ordering
             return list;
         }
     };
+
+    // =========================================
+    // MOVE PICKER
+    // =========================================
 
     template<bool Quiescent = false>
     class MovePicker
@@ -297,7 +324,7 @@ namespace Saherator::Ordering
 
         void partition_captures()
         {
-            // good tactical moves go left, quiets stay in the middle;
+            // good tactical moves go left, quiets stay in the middle
             // losing captures and underpromotions go right
             end = index;
             int i = index;
@@ -397,6 +424,7 @@ namespace Saherator::Ordering
                             std::swap(scores[best], scores[end]);
                             continue;
                         }
+                        // after SEE another capture may score higher
                         if (value < upper && index + 1 < end) continue;
                     }
 
