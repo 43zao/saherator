@@ -19,12 +19,14 @@
 
 ## Download
 
-For 64-bit Intel and AMD computers, open the [latest release](https://github.com/43zao/saherator/releases/latest) and expand **Assets**. You only need one file. **Start with v2** and match the end of the filename to your operating system.
+For 64-bit Intel and AMD computers, open the [latest release](https://github.com/43zao/saherator/releases/latest) and expand **Assets**. You only need one file. Match the end of the filename to your operating system.
 
-| System | Recommended · v2 | If v2 won't start |
-| :--- | :--- | :--- |
-| **Windows** | `windows-x64-v2.exe` | `windows-x64.exe` |
-| **Linux** | `linux-x64-v2` | `linux-x64` |
+| System | Recommended · v2 | Modern CPUs · v3 | If v2 won't start |
+| :--- | :--- | :--- | :--- |
+| **Windows** | `windows-x64-v2.exe` | `windows-x64-v3.exe` | `windows-x64.exe` |
+| **Linux** | `linux-x64-v2` | `linux-x64-v3` | `linux-x64` |
+
+Try **v3** for extra speed on most Intel Core processors from Haswell (2013) onward or AMD Ryzen processors based on Zen 3 (2020) or newer. **If you're unsure, choose v2.**
 
 On Linux, open the file’s properties and allow it to run as a program.
 
@@ -39,7 +41,7 @@ The builds contain the same engine. The difference is which processor instructio
 | Build | CPU target | When to use it |
 | :--- | :--- | :--- |
 | **v2** | `x86-64-v2` | Recommended starting point. Requires the v2 instruction set, including SSE4.2 and POPCNT. |
-| **v3** | `x86-64-v3` | Try this for extra speed if you have v3 support, including AVX2 and BMI2. Look for `windows-x64-v3.exe` or `linux-x64-v3`. |
+| **v3** | `x86-64-v3` | Requires the full v3 instruction set, including AVX2 and BMI2. |
 | **Baseline** | `x86-64` | Widest compatibility. Choose the file without a `-v2` or `-v3` suffix. |
 
 On **AMD Zen 1, Zen+ and Zen 2**, v2 may be faster even when v3 is supported. These processors execute PEXT slowly. The v3 build uses PEXT for sliding pieces, while v2 and baseline use magic bitboards.
